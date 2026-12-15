@@ -82,5 +82,8 @@ func (b *otherBackend) LaunchApp(_ context.Context, _, _, _ string) error { retu
 func (b *otherBackend) InspectUI(_ context.Context, _ UIInspectOptions) ([]UIElement, string, error) {
 	return nil, "", ErrUnsupported
 }
-func (b *otherBackend) Notify(_ context.Context, _, _ string) error            { return ErrUnsupported }
-func (b *otherBackend) MediaControl(_ context.Context, _ string, _ int) error  { return ErrUnsupported }
+func (b *otherBackend) Notify(_ context.Context, _, _ string) error           { return ErrUnsupported }
+func (b *otherBackend) MediaControl(_ context.Context, _ string, _ int) error { return ErrUnsupported }
+func (b *otherBackend) RecyclePath(_ context.Context, _ string) error         { return ErrUnsupported }
+func (b *otherBackend) PowerAction(_ context.Context, _ string, _ int) error  { return ErrUnsupported }
+func (b *otherBackend) Close() error                                          { return nil }

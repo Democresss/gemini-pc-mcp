@@ -174,7 +174,12 @@ type Platform interface {
 	LaunchApp(ctx context.Context, target, args, workingDir string) error
 	InspectUI(ctx context.Context, opts UIInspectOptions) ([]UIElement, string, error)
 
-	// Notifications & Media
+	// Notifications, Media, Recycle Bin & Power
 	Notify(ctx context.Context, title, message string) error
 	MediaControl(ctx context.Context, action string, steps int) error
+	RecyclePath(ctx context.Context, path string) error
+	PowerAction(ctx context.Context, action string, brightness int) error
+
+	// Close releases any background platform workers (e.g. warm UIA process).
+	Close() error
 }

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -47,54 +49,95 @@ type fsReadOutput struct {
 	Content    string `json:"content"`
 }
 
+func imageMIMEType(path string) string {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".png":
+		return "image/png"
+	case ".jpg", ".jpeg":
+		return "image/jpeg"
+	case ".webp":
+		return "image/webp"
+	case ".gif":
+		return "image/gif"
+	default:
+		return ""
+	}
+}
+
 func registerRead(srv *mcp.Server, deps tools.Dependencies) {
-	tools.Register(srv, deps, &mcp.Tool{
+	tools.RegisterRaw(srv, deps, &mcp.Tool{
 		Name:        "fs_read",
 		Title:       "Read File",
-		Description: "Read a text file with line numbers and optional line range, or read a binary file as base64.",
+		Description: "Read a text file with line numbers and optional line range, view an image file (.png/.jpg/.webp/.gif) directly as visual ImageContent, or read a binary file as base64.",
 		Annotations: &mcp.ToolAnnotations{
 			Title:         "Read File",
 			ReadOnlyHint:  true,
 			OpenWorldHint: tools.BoolPtr(false),
 		},
-	}, func(_ context.Context, in fsReadInput) (fsReadOutput, error) {
+	}, func(_ context.Context, in fsReadInput) (*mcp.CallToolResult, error) {
 		var out fsReadOutput
 		if strings.TrimSpace(in.Path) == "" {
-			return out, errors.New("path is required")
+			return nil, errors.New("path is required")
 		}
 		if err := deps.Policy.CheckPath(in.Path, false); err != nil {
-			return out, err
+			return nil, err
 		}
 		absPath, err := filepath.Abs(in.Path)
 		if err != nil {
-			return out, err
+			return nil, err
 		}
 		info, err := os.Stat(absPath)
 		if err != nil {
-			return out, err
+			return nil, err
 		}
 		if info.IsDir() {
-			return out, fmt.Errorf("%q is a directory; use fs_list instead", absPath)
+			return nil, fmt.Errorf("%q is a directory; use fs_list instead", absPath)
 		}
 
 		out.Path = absPath
 		out.SizeBytes = info.Size()
 
+		// Return local images natively as MCP ImageContent so Gemini can directly view them.
+		if mime := imageMIMEType(absPath); mime != "" && !strings.EqualFold(in.Encoding, "base64") {
+			if info.Size() > 4*1024*1024 {
+				return nil, fmt.Errorf("image is %d bytes (exceeds 4MB image read limit)", info.Size())
+			}
+			imgBytes, err := os.ReadFile(absPath)
+			if err != nil {
+				return nil, err
+			}
+			meta, _ := json.Marshal(map[string]any{
+				"path":       absPath,
+				"size_bytes": info.Size(),
+				"mime_type":  mime,
+			})
+			return &mcp.CallToolResult{
+				Content: []mcp.Content{
+					&mcp.ImageContent{Data: imgBytes, MIMEType: mime},
+					&mcp.TextContent{Text: string(meta)},
+				},
+			}, nil
+		}
+
 		if strings.EqualFold(in.Encoding, "base64") {
 			if info.Size() > 2*1024*1024 {
-				return out, fmt.Errorf("file is %d bytes (exceeds 2MB base64 read limit)", info.Size())
+				return nil, fmt.Errorf("file is %d bytes (exceeds 2MB base64 read limit)", info.Size())
 			}
 			b, err := os.ReadFile(absPath)
 			if err != nil {
-				return out, err
+				return nil, err
 			}
 			out.Content = base64.StdEncoding.EncodeToString(b)
-			return out, nil
+			bOut, _ := json.Marshal(out)
+			return &mcp.CallToolResult{
+				StructuredContent: out,
+				Content:           []mcp.Content{&mcp.TextContent{Text: string(bOut)}},
+			}, nil
 		}
 
 		f, err := os.Open(absPath)
 		if err != nil {
-			return out, err
+			return nil, err
 		}
 		defer f.Close()
 
@@ -107,7 +150,7 @@ func registerRead(srv *mcp.Server, deps tools.Dependencies) {
 			endLine = startLine + 399
 		}
 		if endLine < startLine {
-			return out, errors.New("end_line must be >= start_line")
+			return nil, errors.New("end_line must be >= start_line")
 		}
 
 		maxBytes := deps.Policy.Config().MaxOutputBytes
@@ -135,14 +178,18 @@ func registerRead(srv *mcp.Server, deps tools.Dependencies) {
 			lastIncluded = lineNo
 		}
 		if err := sc.Err(); err != nil {
-			return out, err
+			return nil, err
 		}
 
 		out.TotalLines = lineNo
 		out.StartLine = startLine
 		out.EndLine = lastIncluded
 		out.Content = sb.String()
-		return out, nil
+		bOut, _ := json.Marshal(out)
+		return &mcp.CallToolResult{
+			StructuredContent: out,
+			Content:           []mcp.Content{&mcp.TextContent{Text: string(bOut)}},
+		}, nil
 	})
 }
 
@@ -517,10 +564,11 @@ func registerSearch(srv *mcp.Server, deps tools.Dependencies) {
 }
 
 type fsManageInput struct {
-	Action    string `json:"action" jsonschema:"Operation to perform: mkdir, copy, move, or delete"`
-	Path      string `json:"path" jsonschema:"Source or target path"`
-	DestPath  string `json:"dest_path,omitempty" jsonschema:"Destination path (required for copy and move)"`
-	Recursive bool   `json:"recursive,omitempty" jsonschema:"Allow recursive directory delete or copy"`
+	Action        string `json:"action" jsonschema:"Operation to perform: mkdir, copy, move, or delete"`
+	Path          string `json:"path" jsonschema:"Source or target path"`
+	DestPath      string `json:"dest_path,omitempty" jsonschema:"Destination path (required for copy and move)"`
+	Recursive     bool   `json:"recursive,omitempty" jsonschema:"Allow recursive directory delete or copy"`
+	UseRecycleBin *bool  `json:"use_recycle_bin,omitempty" jsonschema:"On Windows, move deleted files to the Recycle Bin instead of permanent deletion (default true)"`
 }
 
 type fsManageOutput struct {
@@ -605,6 +653,16 @@ func registerManage(srv *mcp.Server, deps tools.Dependencies) {
 		case "delete":
 			if err := deps.Policy.CheckPath(absSrc, true); err != nil {
 				return fsManageOutput{}, err
+			}
+			useRecycle := runtime.GOOS == "windows"
+			if in.UseRecycleBin != nil {
+				useRecycle = *in.UseRecycleBin
+			}
+			if useRecycle && runtime.GOOS == "windows" {
+				if err := deps.Platform.RecyclePath(context.Background(), absSrc); err != nil {
+					return fsManageOutput{}, err
+				}
+				return fsManageOutput{Action: action, Path: absSrc, Status: "recycled"}, nil
 			}
 			if in.Recursive {
 				if err := os.RemoveAll(absSrc); err != nil {
