@@ -34,7 +34,7 @@ func NewMCPServer(deps tools.Dependencies) *mcp.Server {
 		Description: "Full-control Windows Computer-Use MCP server for shell, files, screen vision, UI automation, mouse/keyboard, and window management.",
 		Version:     Version,
 		WebsiteURL:  "https://github.com/Waddah0-0/gemini-pc-mcp",
-		Icons:       serverIcons(),
+		Icons:       serverIcons(deps.PublicURL),
 	}, &mcp.ServerOptions{
 		Instructions: "Full-control host computer MCP server. Provides shell execution & interactive sessions, process management, filesystem read/write/edit/search/manage, DPI-aware screen vision, mouse/keyboard input, gui_batch multi-step automation (prefer gui_batch with capture_after=true for multi-click/type workflows to minimize roundtrips), fast Windows UI Automation inspection, window/app management, clipboard, notifications, and media control.",
 	})
@@ -154,6 +154,11 @@ func NewHTTPHandler(mcpSrv *mcp.Server, authSrv *auth.Server, pol *policy.Engine
 		}
 		if isDirectLoopback(r) {
 			http.Redirect(w, r, "/ui", http.StatusFound)
+			return
+		}
+		if strings.Contains(r.Header.Get("Accept"), "text/html") {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = fmt.Fprintf(w, `<!doctype html><html><head><meta charset="utf-8"><title>PC Control</title><link rel="icon" type="image/png" href="/icon.png"><link rel="icon" type="image/svg+xml" href="/icon.svg"><link rel="apple-touch-icon" href="/icon.png"></head><body>PC Control MCP (%s)</body></html>`, Version)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")

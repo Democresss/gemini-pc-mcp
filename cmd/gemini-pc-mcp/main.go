@@ -166,6 +166,7 @@ func cmdStart(args []string) error {
 		Policy:    pol,
 		Platform:  plat,
 		Transport: mode,
+		PublicURL: cfg.Server.PublicURL,
 		OnActivity: func(toolName, label string) {
 			if cfg.UI.OverlayMode == "all" || tools.IsGUITool(toolName) {
 				ov.Pulse(label)

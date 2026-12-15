@@ -8,6 +8,7 @@ import (
 	"image/png"
 	"math"
 	"net/http"
+	"strings"
 	"sync"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -110,21 +111,38 @@ func fillRect(img *image.NRGBA, x0, y0, x1, y1 int, c color.NRGBA) {
 	}
 }
 
-func serverIcons() []mcp.Icon {
-	svgURI := "data:image/svg+xml;base64," + base64.StdEncoding.EncodeToString([]byte(serverIconSVG))
+func serverIcons(publicURL string) []mcp.Icon {
+	var icons []mcp.Icon
+	base := strings.TrimRight(strings.TrimSpace(publicURL), "/")
+	if strings.HasPrefix(base, "https://") || strings.HasPrefix(base, "http://") {
+		icons = append(icons,
+			mcp.Icon{
+				Source:   base + "/icon.png",
+				MIMEType: "image/png",
+				Sizes:    []string{"128x128"},
+			},
+			mcp.Icon{
+				Source:   base + "/icon.svg",
+				MIMEType: "image/svg+xml",
+				Sizes:    []string{"any"},
+			},
+		)
+	}
 	pngURI := "data:image/png;base64," + base64.StdEncoding.EncodeToString(serverIconPNG())
-	return []mcp.Icon{
-		{
+	svgURI := "data:image/svg+xml;base64," + base64.StdEncoding.EncodeToString([]byte(serverIconSVG))
+	icons = append(icons,
+		mcp.Icon{
 			Source:   pngURI,
 			MIMEType: "image/png",
 			Sizes:    []string{"128x128"},
 		},
-		{
+		mcp.Icon{
 			Source:   svgURI,
 			MIMEType: "image/svg+xml",
 			Sizes:    []string{"any"},
 		},
-	}
+	)
+	return icons
 }
 
 func registerIconRoutes(mux *http.ServeMux) {
@@ -140,4 +158,5 @@ func registerIconRoutes(mux *http.ServeMux) {
 	}
 	mux.HandleFunc("/icon.png", servePNG)
 	mux.HandleFunc("/favicon.ico", servePNG)
+	mux.HandleFunc("/apple-touch-icon.png", servePNG)
 }
