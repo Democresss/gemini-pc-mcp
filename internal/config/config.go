@@ -26,6 +26,33 @@ type Config struct {
 	Tunnel TunnelConfig `yaml:"tunnel"`
 	Auth   AuthConfig   `yaml:"auth"`
 	Policy PolicyConfig `yaml:"policy"`
+	UI     UIConfig     `yaml:"ui"`
+}
+
+// UIConfig configures the visual screen-edge overlay and smooth mouse animation.
+type UIConfig struct {
+	OverlayEnabled  *bool  `yaml:"overlay_enabled"`
+	OverlayMode     string `yaml:"overlay_mode"` // "gui" (default) or "all"
+	SmoothMouse     *bool  `yaml:"smooth_mouse"`
+	BorderColor     string `yaml:"border_color"`
+	BorderThickness int    `yaml:"border_thickness"`
+	IdleHideSec     int    `yaml:"idle_hide_sec"`
+}
+
+// OverlayActive returns whether the visual screen-edge overlay is enabled (defaults true).
+func (u UIConfig) OverlayActive() bool {
+	if u.OverlayEnabled == nil {
+		return true
+	}
+	return *u.OverlayEnabled
+}
+
+// SmoothMouseActive returns whether smooth eased cursor movement is enabled (defaults true).
+func (u UIConfig) SmoothMouseActive() bool {
+	if u.SmoothMouse == nil {
+		return true
+	}
+	return *u.SmoothMouse
 }
 
 // ServerConfig configures the local HTTP listener and external base URL.
@@ -86,6 +113,7 @@ func DefaultConfigPath() (string, error) {
 
 // DefaultConfig returns sensible production defaults with full control enabled.
 func DefaultConfig() *Config {
+	t := true
 	return &Config{
 		Server: ServerConfig{
 			Host: "127.0.0.1",
@@ -104,6 +132,14 @@ func DefaultConfig() *Config {
 			RateLimitPerMin:        120,
 			DefaultShellTimeoutSec: 60,
 			MaxOutputBytes:         32768,
+		},
+		UI: UIConfig{
+			OverlayEnabled:  &t,
+			OverlayMode:     "gui",
+			SmoothMouse:     &t,
+			BorderColor:     "#4285F4",
+			BorderThickness: 10,
+			IdleHideSec:     5,
 		},
 	}
 }
@@ -213,6 +249,19 @@ func (c *Config) applyDefaults() {
 			c.Policy.AuditLogPath = filepath.Join(dir, "audit.jsonl")
 		}
 	}
+	if c.UI.OverlayMode == "" {
+		c.UI.OverlayMode = "gui"
+	}
+	c.UI.OverlayMode = strings.ToLower(strings.TrimSpace(c.UI.OverlayMode))
+	if c.UI.BorderColor == "" {
+		c.UI.BorderColor = "#4285F4"
+	}
+	if c.UI.BorderThickness <= 0 {
+		c.UI.BorderThickness = 10
+	}
+	if c.UI.IdleHideSec <= 0 {
+		c.UI.IdleHideSec = 5
+	}
 }
 
 // Validate checks configuration values for safety and correctness.
@@ -238,6 +287,11 @@ func (c *Config) Validate() error {
 	}
 	if c.Policy.RateLimitPerMin < 0 {
 		return fmt.Errorf("invalid policy.rate_limit_per_min %d: must be >= 0", c.Policy.RateLimitPerMin)
+	}
+	switch c.UI.OverlayMode {
+	case "gui", "all":
+	default:
+		return fmt.Errorf("invalid ui.overlay_mode %q: must be gui or all", c.UI.OverlayMode)
 	}
 	return nil
 }

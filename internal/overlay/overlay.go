@@ -1,0 +1,27 @@
+package overlay
+
+import "time"
+
+// Options configures the visual screen-edge overlay.
+type Options struct {
+	Enabled         bool
+	BorderColorHex  string        // e.g. "#4285F4"
+	BorderThickness int           // pixels (4 to 32)
+	IdleHideAfter   time.Duration // auto-hide duration after last activity
+}
+
+// Overlay displays a click-through visual indicator while an AI agent is actively controlling the host PC.
+type Overlay interface {
+	// Pulse shows (or keeps alive) the glowing border and updates the top status pill text.
+	Pulse(label string)
+	// Hide immediately hides the overlay.
+	Hide()
+	// Close destroys the overlay resources and stops its background thread.
+	Close() error
+}
+
+type noopOverlay struct{}
+
+func (noopOverlay) Pulse(string) {}
+func (noopOverlay) Hide()        {}
+func (noopOverlay) Close() error { return nil }

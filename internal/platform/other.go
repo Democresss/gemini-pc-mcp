@@ -65,6 +65,7 @@ func (b *otherBackend) ListDisplays(_ context.Context) ([]DisplayInfo, error) {
 func (b *otherBackend) CaptureScreen(_ context.Context, _ ScreenCaptureOptions) (*ScreenCaptureResult, error) {
 	return nil, ErrUnsupported
 }
+func (b *otherBackend) SetSmoothMouse(_ bool) {}
 func (b *otherBackend) MouseAction(_ context.Context, _ MouseActionRequest) error {
 	return ErrUnsupported
 }
@@ -78,7 +79,7 @@ func (b *otherBackend) ManageWindow(_ context.Context, _ WindowManageRequest) (*
 	return nil, ErrUnsupported
 }
 func (b *otherBackend) LaunchApp(_ context.Context, _, _, _ string) error { return ErrUnsupported }
-func (b *otherBackend) InspectUI(_ context.Context, _ uint64, _, _ int) ([]UIElement, string, error) {
+func (b *otherBackend) InspectUI(_ context.Context, _ UIInspectOptions) ([]UIElement, string, error) {
 	return nil, "", ErrUnsupported
 }
 func (b *otherBackend) Notify(_ context.Context, _, _ string) error            { return ErrUnsupported }

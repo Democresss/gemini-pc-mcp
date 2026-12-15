@@ -3,32 +3,294 @@
 package platform
 
 import (
-	"bytes"
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os/exec"
 	"strings"
+	"sync"
 	"time"
 )
 
-// InspectUI inspects the Windows UI Automation accessibility tree for the foreground or target window.
-func (b *windowsBackend) InspectUI(ctx context.Context, windowHandle uint64, maxDepth, maxElements int) ([]UIElement, string, error) {
-	if maxDepth <= 0 {
-		maxDepth = 4
+// uiaWorker keeps a single warm PowerShell + UIAutomationClient process alive so
+// InspectUI avoids the ~1.2s CLR cold-start and uses CacheRequest + FindAll for ~50ms queries.
+type uiaWorker struct {
+	mu     sync.Mutex
+	cmd    *exec.Cmd
+	stdin  io.WriteCloser
+	stdout *bufio.Reader
+}
+
+var globalUIA = &uiaWorker{}
+
+const uiaWorkerScript = `
+$ErrorActionPreference = 'SilentlyContinue'
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+
+$cr = New-Object System.Windows.Automation.CacheRequest
+$cr.TreeScope = [System.Windows.Automation.TreeScope]::Element
+$cr.Add([System.Windows.Automation.AutomationElement]::NameProperty)
+$cr.Add([System.Windows.Automation.AutomationElement]::AutomationIdProperty)
+$cr.Add([System.Windows.Automation.AutomationElement]::ControlTypeProperty)
+$cr.Add([System.Windows.Automation.AutomationElement]::BoundingRectangleProperty)
+$cr.Add([System.Windows.Automation.AutomationElement]::IsEnabledProperty)
+$cr.Add([System.Windows.Automation.AutomationElement]::IsOffscreenProperty)
+
+$notOffscreen = New-Object System.Windows.Automation.PropertyCondition(
+  [System.Windows.Automation.AutomationElement]::IsOffscreenProperty, $false
+)
+
+$interactiveTypes = @(
+  [System.Windows.Automation.ControlType]::Button,
+  [System.Windows.Automation.ControlType]::Edit,
+  [System.Windows.Automation.ControlType]::ComboBox,
+  [System.Windows.Automation.ControlType]::CheckBox,
+  [System.Windows.Automation.ControlType]::RadioButton,
+  [System.Windows.Automation.ControlType]::MenuItem,
+  [System.Windows.Automation.ControlType]::TabItem,
+  [System.Windows.Automation.ControlType]::Hyperlink,
+  [System.Windows.Automation.ControlType]::ListItem,
+  [System.Windows.Automation.ControlType]::TreeItem,
+  [System.Windows.Automation.ControlType]::Slider,
+  [System.Windows.Automation.ControlType]::SplitButton,
+  [System.Windows.Automation.ControlType]::DataItem,
+  [System.Windows.Automation.ControlType]::Document
+)
+$typeConds = @()
+foreach ($ct in $interactiveTypes) {
+  $typeConds += New-Object System.Windows.Automation.PropertyCondition(
+    [System.Windows.Automation.AutomationElement]::ControlTypeProperty, $ct
+  )
+}
+$interactiveOnlyCond = New-Object System.Windows.Automation.AndCondition(
+  $notOffscreen,
+  (New-Object System.Windows.Automation.OrCondition($typeConds))
+)
+
+[Console]::Out.WriteLine("READY")
+[Console]::Out.Flush()
+
+while ($null -ne ($line = [Console]::In.ReadLine())) {
+  $parts = $line.Split('|', 4)
+  if ($parts.Length -lt 3) {
+    [Console]::Out.WriteLine("[]")
+    [Console]::Out.Flush()
+    continue
+  }
+  $hwndVal = [Int64]$parts[0]
+  $maxElems = [int]$parts[1]
+  $interactiveFlag = ($parts[2] -eq '1')
+  $queryLower = ""
+  if ($parts.Length -ge 4) { $queryLower = $parts[3].Trim().ToLowerInvariant() }
+  try {
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]::new($hwndVal))
+    if ($null -eq $root) {
+      [Console]::Out.WriteLine("[]")
+      [Console]::Out.Flush()
+      continue
+    }
+    $cond = if ($interactiveFlag) { $interactiveOnlyCond } else { $notOffscreen }
+    $scope = $cr.Activate()
+    try {
+      $found = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)
+    } finally {
+      $scope.Dispose()
+    }
+    $results = New-Object System.Collections.ArrayList
+    $count = $found.Count
+    for ($i = 0; $i -lt $count -and $results.Count -lt $maxElems; $i++) {
+      $el = $found.Item($i)
+      $rect = $el.Cached.BoundingRectangle
+      if ([double]::IsInfinity($rect.Width) -or [double]::IsInfinity($rect.Height) -or $rect.Width -le 1 -or $rect.Height -le 1) {
+        continue
+      }
+      $name = [string]$el.Cached.Name
+      $aid = [string]$el.Cached.AutomationId
+      $ctype = $el.Cached.ControlType.ProgrammaticName -replace '^ControlType\.', ''
+      if ($queryLower -ne "") {
+        $nLow = $name.ToLowerInvariant()
+        $aLow = $aid.ToLowerInvariant()
+        if (-not $nLow.Contains($queryLower) -and -not $aLow.Contains($queryLower)) {
+          continue
+        }
+      } elseif (-not $interactiveFlag -and -not $name -and -not $aid) {
+        continue
+      }
+      $x = [int][math]::Round($rect.X)
+      $y = [int][math]::Round($rect.Y)
+      $w = [int][math]::Round($rect.Width)
+      $h = [int][math]::Round($rect.Height)
+      [void]$results.Add([pscustomobject]@{
+        name = $name
+        control_type = $ctype
+        automation_id = $aid
+        x = $x
+        y = $y
+        width = $w
+        height = $h
+        center_x = [int]($x + $w / 2)
+        center_y = [int]($y + $h / 2)
+        enabled = [bool]$el.Cached.IsEnabled
+      })
+    }
+    if ($results.Count -eq 0) {
+      [Console]::Out.WriteLine("[]")
+    } elseif ($results.Count -eq 1) {
+      [Console]::Out.WriteLine("[" + ($results[0] | ConvertTo-Json -Compress -Depth 3) + "]")
+    } else {
+      [Console]::Out.WriteLine(($results | ConvertTo-Json -Compress -Depth 3))
+    }
+  } catch {
+    [Console]::Out.WriteLine("[]")
+  }
+  [Console]::Out.Flush()
+}
+`
+
+func (w *uiaWorker) ensureStartedLocked() error {
+	if w.cmd != nil && w.cmd.Process != nil && w.cmd.ProcessState == nil {
+		return nil
 	}
-	if maxDepth > 8 {
-		maxDepth = 8
+	w.resetLocked()
+
+	cmd := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", uiaWorkerScript)
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return err
 	}
-	if maxElements <= 0 {
-		maxElements = 120
+	stdoutPipe, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
 	}
-	if maxElements > 300 {
-		maxElements = 300
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("start UIA worker: %w", err)
 	}
 
-	hwnd := uintptr(windowHandle)
+	reader := bufio.NewReaderSize(stdoutPipe, 256*1024)
+	readyCh := make(chan error, 1)
+	go func() {
+		line, err := reader.ReadString('\n')
+		if err != nil {
+			readyCh <- err
+			return
+		}
+		if strings.TrimSpace(line) != "READY" {
+			readyCh <- fmt.Errorf("unexpected UIA worker banner: %q", strings.TrimSpace(line))
+			return
+		}
+		readyCh <- nil
+	}()
+
+	select {
+	case err := <-readyCh:
+		if err != nil {
+			_ = cmd.Process.Kill()
+			return err
+		}
+	case <-time.After(10 * time.Second):
+		_ = cmd.Process.Kill()
+		return errors.New("timed out starting UIA worker")
+	}
+
+	w.cmd = cmd
+	w.stdin = stdin
+	w.stdout = reader
+	return nil
+}
+
+func (w *uiaWorker) resetLocked() {
+	if w.stdin != nil {
+		_ = w.stdin.Close()
+		w.stdin = nil
+	}
+	if w.cmd != nil && w.cmd.Process != nil {
+		_ = w.cmd.Process.Kill()
+		_ = w.cmd.Wait()
+	}
+	w.cmd = nil
+	w.stdout = nil
+}
+
+func (w *uiaWorker) query(ctx context.Context, hwnd uint64, maxElements int, interactiveOnly bool, filterQuery string) ([]UIElement, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	if err := w.ensureStartedLocked(); err != nil {
+		return nil, err
+	}
+
+	interFlag := 0
+	if interactiveOnly {
+		interFlag = 1
+	}
+	cleanQuery := strings.NewReplacer("\r", " ", "\n", " ", "|", " ").Replace(strings.TrimSpace(filterQuery))
+
+	if _, err := fmt.Fprintf(w.stdin, "%d|%d|%d|%s\n", hwnd, maxElements, interFlag, cleanQuery); err != nil {
+		// Retry once on broken pipe.
+		w.resetLocked()
+		if err := w.ensureStartedLocked(); err != nil {
+			return nil, err
+		}
+		if _, err := fmt.Fprintf(w.stdin, "%d|%d|%d|%s\n", hwnd, maxElements, interFlag, cleanQuery); err != nil {
+			return nil, err
+		}
+	}
+
+	type readRes struct {
+		line string
+		err  error
+	}
+	resCh := make(chan readRes, 1)
+	go func() {
+		line, err := w.stdout.ReadString('\n')
+		resCh <- readRes{line: line, err: err}
+	}()
+
+	timeout := time.NewTimer(8 * time.Second)
+	defer timeout.Stop()
+
+	var raw string
+	select {
+	case r := <-resCh:
+		if r.err != nil {
+			w.resetLocked()
+			return nil, fmt.Errorf("UIA worker read: %w", r.err)
+		}
+		raw = strings.TrimSpace(r.line)
+	case <-timeout.C:
+		w.resetLocked()
+		return nil, errors.New("UIA inspect timed out")
+	case <-ctx.Done():
+		w.resetLocked()
+		return nil, ctx.Err()
+	}
+
+	if raw == "" || raw == "[]" {
+		return []UIElement{}, nil
+	}
+	var elems []UIElement
+	if err := json.Unmarshal([]byte(raw), &elems); err != nil {
+		return nil, fmt.Errorf("parse UIA JSON: %w", err)
+	}
+	return elems, nil
+}
+
+// InspectUI inspects the Windows UI Automation accessibility tree for the foreground or target window
+// using a warm persistent UIA worker with native ControlType filtering and CacheRequest + FindAll.
+func (b *windowsBackend) InspectUI(ctx context.Context, opts UIInspectOptions) ([]UIElement, string, error) {
+	maxElements := opts.MaxElements
+	if maxElements <= 0 {
+		maxElements = 150
+	}
+	if maxElements > 400 {
+		maxElements = 400
+	}
+
+	hwnd := uintptr(opts.WindowHandle)
 	if hwnd == 0 {
 		hwnd, _, _ = procGetForegroundWindow.Call()
 	}
@@ -37,86 +299,9 @@ func (b *windowsBackend) InspectUI(ctx context.Context, windowHandle uint64, max
 	}
 	winTitle := getWindowTitle(hwnd)
 
-	script := fmt.Sprintf(`
-$ErrorActionPreference = 'Stop'
-Add-Type -AssemblyName UIAutomationClient
-Add-Type -AssemblyName UIAutomationTypes
-$root = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]::new(%d))
-if ($null -eq $root) { Write-Output '[]'; exit 0 }
-$walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
-$results = New-Object System.Collections.ArrayList
-$maxDepth = %d
-$maxElems = %d
-
-function Walk($el, $depth) {
-  if ($results.Count -ge $maxElems -or $depth -gt $maxDepth) { return }
-  try {
-    $rect = $el.Current.BoundingRectangle
-    $name = $el.Current.Name
-    $aid = $el.Current.AutomationId
-    $ctype = $el.Current.ControlType.ProgrammaticName -replace '^ControlType\.', ''
-    $enabled = $el.Current.IsEnabled
-    if (-not [double]::IsInfinity($rect.Width) -and -not [double]::IsInfinity($rect.Height) -and $rect.Width -gt 0 -and $rect.Height -gt 0) {
-      if ($name -or $aid -or $ctype -in @('Button','Edit','Text','Hyperlink','MenuItem','TabItem','CheckBox','RadioButton','ComboBox','ListItem','TreeItem')) {
-        $x = [int][math]::Round($rect.X)
-        $y = [int][math]::Round($rect.Y)
-        $w = [int][math]::Round($rect.Width)
-        $h = [int][math]::Round($rect.Height)
-        [void]$results.Add([pscustomobject]@{
-          name = $name
-          control_type = $ctype
-          automation_id = $aid
-          x = $x
-          y = $y
-          width = $w
-          height = $h
-          center_x = [int]($x + $w / 2)
-          center_y = [int]($y + $h / 2)
-          enabled = [bool]$enabled
-        })
-      }
-    }
-    $child = $walker.GetFirstChild($el)
-    while ($null -ne $child -and $results.Count -lt $maxElems) {
-      Walk $child ($depth + 1)
-      $child = $walker.GetNextSibling($child)
-    }
-  } catch {}
-}
-
-Walk $root 0
-if ($results.Count -eq 0) {
-  Write-Output '[]'
-} else {
-  $results | ConvertTo-Json -Compress -Depth 4
-}
-`, uint64(hwnd), maxDepth, maxElements)
-
-	execCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(execCtx, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		return nil, winTitle, fmt.Errorf("UI automation inspect failed: %w (%s)", err, strings.TrimSpace(stderr.String()))
-	}
-
-	raw := strings.TrimSpace(stdout.String())
-	if raw == "" || raw == "[]" {
-		return []UIElement{}, winTitle, nil
-	}
-	// PowerShell ConvertTo-Json emits a single object instead of an array when Count == 1.
-	if strings.HasPrefix(raw, "{") {
-		var single UIElement
-		if err := json.Unmarshal([]byte(raw), &single); err != nil {
-			return nil, winTitle, fmt.Errorf("parse UIA JSON: %w", err)
-		}
-		return []UIElement{single}, winTitle, nil
-	}
-	var elems []UIElement
-	if err := json.Unmarshal([]byte(raw), &elems); err != nil {
-		return nil, winTitle, fmt.Errorf("parse UIA JSON array: %w", err)
+	elems, err := globalUIA.query(ctx, uint64(hwnd), maxElements, opts.InteractiveOnly, opts.Query)
+	if err != nil {
+		return nil, winTitle, err
 	}
 	return elems, winTitle, nil
 }
