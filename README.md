@@ -90,16 +90,16 @@ Giving an AI remote access to your PC is serious, so a few guardrails are built 
 
 See [docs/security.md](docs/security.md) for the full OAuth 2.1 flow and threat model.
 
-## Tools included (27 tools + 3 resources)
+## Tools included (28 tools + 3 resources)
 
 | Category | Tools | What they do |
 |---|---|---|
 | Screen & UI | `screen_info`, `screen_capture`, `ui_inspect`, `ui_click` | Monitor DPI info, compressed JPEG screenshots, fast cached Windows UI Automation tree with interactive filtering, and live semantic click by element name |
-| Mouse & Keyboard | `mouse_action`, `keyboard_action`, `gui_batch` | Smooth eased mouse movement/clicks/drag/scroll, Unicode typing and hotkeys, plus multi-step `gui_batch` sequences with optional `capture_after: true` |
+| Mouse & Keyboard | `mouse_action`, `keyboard_action`, `gui_batch` | Smooth eased mouse movement/clicks/drag/scroll, Unicode typing and hotkeys, plus multi-step `gui_batch` sequences (`ui_click`, `ui_wait`, and optional `capture_after: true`) |
 | Windows & Apps | `window_list`, `window_manage`, `app_launch` | List visible windows, focus/resize/minimize/maximize/close windows, and launch apps, files, or URLs |
 | Shell & Processes | `shell_exec`, `shell_session_start`, `shell_session_send`, `shell_session_close`, `process_list`, `process_kill` | One-shot PowerShell/cmd commands, persistent interactive terminal sessions, and process listing/termination |
-| Files | `fs_read`, `fs_write`, `fs_edit`, `fs_list`, `fs_search`, `fs_manage` | Line-range/base64 reads, atomic writes, exact search-and-replace edits, directory trees, glob/regex search, copy/move/delete |
-| System & Desktop | `system_info`, `clipboard_get`, `clipboard_set`, `notify`, `media_control` | CPU/RAM/disk/IP info, Unicode clipboard, Windows toast notifications, volume, mute, and media keys |
+| Files | `fs_read`, `fs_write`, `fs_edit`, `fs_list`, `fs_search`, `fs_manage` | Line-range text reads, native image viewing (`.png`/`.jpg`/`.webp`), atomic writes, exact edits, directory trees, glob/regex search, and Recycle Bin safe deletes |
+| System & Desktop | `system_info`, `clipboard_get`, `clipboard_set`, `notify`, `media_control`, `system_power` | CPU/RAM/disk/IP info, Unicode clipboard, Windows toast notifications, volume/media keys, screen lock, sleep, and laptop brightness |
 
 Read-only MCP resources: `host://system/summary`, `host://windows/open`, `host://clipboard/text`.
 
@@ -125,7 +125,7 @@ See [docs/local-clients.md](docs/local-clients.md) for client-specific paths.
 Generate a config file at `%LOCALAPPDATA%\gemini-pc-mcp\config.yaml` with `gemini-pc-mcp init`, or check [config.example.yaml](config.example.yaml) for all options (including `ui.overlay_mode: "gui" | "all"`, `ui.border_color`, `ui.smooth_mouse`, and path rules).
 
 ```text
-gemini-pc-mcp start    Run the MCP server (--transport, --tunnel, --public-url, --profile, --no-overlay, --no-smooth-mouse)
+gemini-pc-mcp start    Run the MCP server (--transport, --tunnel, --public-url, --profile, --tray, --no-overlay, --no-smooth-mouse)
 gemini-pc-mcp init     Create default config.yaml
 gemini-pc-mcp doctor   Check DPI awareness, clipboard, PowerShell, tunnels, and OAuth state
 gemini-pc-mcp revoke   Invalidate all paired OAuth clients and tokens

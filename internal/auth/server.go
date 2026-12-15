@@ -906,53 +906,140 @@ var consentTmpl = template.Must(template.New("consent").Parse(`<!doctype html>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Authorize gemini-pc-mcp</title>
 <style>
-  :root { color-scheme: dark; }
-  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0d1117; color: #e6edf3; margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 16px; }
-  .card { background: #161b22; border: 1px solid #30363d; border-radius: 14px; max-width: 440px; width: 100%; padding: 28px; box-shadow: 0 12px 32px rgba(0,0,0,0.45); }
-  h1 { margin: 0 0 6px; font-size: 20px; font-weight: 600; }
-  .sub { color: #8b949e; font-size: 13px; margin: 0 0 20px; }
-  .meta { background: #0d1117; border: 1px solid #21262d; border-radius: 10px; padding: 14px; font-size: 13px; margin-bottom: 18px; }
-  .row { display: flex; justify-content: space-between; gap: 12px; padding: 4px 0; }
-  .k { color: #8b949e; }
-  .v { color: #e6edf3; font-weight: 500; text-align: right; word-break: break-all; }
-  .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; text-transform: uppercase; background: #da363322; color: #ff7b72; border: 1px solid #f8514955; }
-  .warn { background: #9e6a0322; border: 1px solid #d2992255; color: #e3b341; border-radius: 8px; padding: 10px 12px; font-size: 12px; margin-bottom: 18px; line-height: 1.45; }
-  .err { background: #da363322; border: 1px solid #f85149; color: #ff7b72; border-radius: 8px; padding: 10px 12px; font-size: 13px; margin-bottom: 14px; }
-  label { display: block; font-size: 13px; font-weight: 500; margin-bottom: 6px; }
-  input[type="password"], input[type="text"] { width: 100%; box-sizing: border-box; background: #0d1117; border: 1px solid #30363d; color: #e6edf3; border-radius: 8px; padding: 11px 12px; font-size: 16px; letter-spacing: 0.08em; margin-bottom: 18px; }
-  input:focus { outline: none; border-color: #58a6ff; }
+  :root {
+    color-scheme: dark;
+    --bg: #09090b;
+    --surface: #111114;
+    --surface-2: #18181c;
+    --border: rgba(255, 255, 255, 0.09);
+    --border-strong: rgba(255, 255, 255, 0.16);
+    --text: #fafafa;
+    --text-2: #a1a1aa;
+    --text-3: #71717a;
+    --sans: "Segoe UI Variable Text", "Segoe UI", -apple-system, BlinkMacSystemFont, Inter, sans-serif;
+    --mono: "Cascadia Code", "JetBrains Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  body {
+    font-family: var(--sans);
+    background: var(--bg);
+    color: var(--text);
+    margin: 0;
+    min-height: 100vh;
+    display: grid;
+    place-items: center;
+    padding: 20px;
+    -webkit-font-smoothing: antialiased;
+  }
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    max-width: 420px;
+    width: 100%;
+    padding: 28px;
+  }
+  h1 { margin: 0 0 6px; font-size: 18px; font-weight: 600; letter-spacing: -0.02em; }
+  .sub { color: var(--text-2); font-size: 13.5px; margin: 0 0 20px; line-height: 1.5; }
+  .meta {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 12px 14px;
+    font-size: 13px;
+    margin-bottom: 16px;
+  }
+  .row { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 5px 0; }
+  .row + .row { border-top: 1px solid rgba(255,255,255,0.05); }
+  .k { color: var(--text-3); }
+  .v { color: var(--text); font-weight: 500; text-align: right; font-family: var(--mono); font-size: 12.5px; word-break: break-all; }
+  .badge {
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 6px;
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    background: rgba(239, 68, 68, 0.14);
+    color: #fca5a5;
+    border: 1px solid rgba(239, 68, 68, 0.28);
+  }
+  .warn {
+    background: rgba(245, 158, 11, 0.08);
+    border: 1px solid rgba(245, 158, 11, 0.22);
+    color: #fcd34d;
+    border-radius: 8px;
+    padding: 10px 12px;
+    font-size: 12.5px;
+    margin-bottom: 18px;
+    line-height: 1.45;
+  }
+  .err {
+    background: rgba(239, 68, 68, 0.12);
+    border: 1px solid rgba(239, 68, 68, 0.35);
+    color: #fca5a5;
+    border-radius: 8px;
+    padding: 10px 12px;
+    font-size: 13px;
+    margin-bottom: 14px;
+  }
+  label { display: block; font-size: 12.5px; font-weight: 500; color: var(--text-2); margin-bottom: 6px; }
+  input[type="password"], input[type="text"] {
+    width: 100%;
+    background: var(--bg);
+    border: 1px solid var(--border-strong);
+    color: var(--text);
+    border-radius: 8px;
+    padding: 10px 12px;
+    font-family: var(--mono);
+    font-size: 16px;
+    letter-spacing: 0.1em;
+    font-variant-numeric: tabular-nums;
+    margin-bottom: 18px;
+  }
+  input:focus { outline: none; border-color: rgba(255,255,255,0.36); }
   .btns { display: flex; flex-direction: row-reverse; gap: 10px; }
-  button { flex: 1; padding: 11px 14px; border-radius: 8px; font-size: 14px; font-weight: 600; cursor: pointer; border: 1px solid transparent; }
-  .approve { background: #238636; color: #fff; }
-  .approve:hover { background: #2ea043; }
-  .deny { background: #21262d; color: #c9d1d9; border-color: #30363d; }
-  .deny:hover { background: #30363d; }
+  button {
+    flex: 1;
+    padding: 10px 14px;
+    border-radius: 8px;
+    font-family: var(--sans);
+    font-size: 13.5px;
+    font-weight: 500;
+    cursor: pointer;
+    border: 1px solid transparent;
+    transition: background 120ms ease, border-color 120ms ease;
+  }
+  .approve { background: #fafafa; color: #09090b; }
+  .approve:hover { background: #e4e4e7; }
+  .deny { background: var(--surface-2); color: var(--text-2); border-color: var(--border); }
+  .deny:hover { color: var(--text); border-color: var(--border-strong); }
 </style>
 </head>
 <body>
 <div class="card">
-  <h1>Authorize Computer Access</h1>
+  <h1>Authorize computer access</h1>
   <p class="sub"><strong>{{.ClientName}}</strong> wants to connect to <strong>{{.HostName}}</strong> via gemini-pc-mcp.</p>
 
   <div class="meta">
     <div class="row"><span class="k">Host PC</span><span class="v">{{.HostName}}</span></div>
     <div class="row"><span class="k">Client</span><span class="v">{{.ClientName}}</span></div>
     <div class="row"><span class="k">Redirect</span><span class="v">{{.RedirectHost}}</span></div>
-    <div class="row"><span class="k">Access Profile</span><span class="v"><span class="badge">{{.Profile}}</span></span></div>
+    <div class="row"><span class="k">Profile</span><span class="v"><span class="badge">{{.Profile}}</span></span></div>
   </div>
 
   <div class="warn">
-    Approving grants this client remote MCP access under the <strong>{{.Profile}}</strong> profile (terminal, files, and computer tools). Only approve if you initiated this request.
+    Approving grants remote MCP access under the <strong>{{.Profile}}</strong> profile. Only approve if you started this request.
   </div>
 
   {{if .Error}}<div class="err">{{.Error}}</div>{{end}}
 
   <form method="POST" action="/oauth/authorize">
     <input type="hidden" name="nonce" value="{{.Nonce}}">
-    <label for="pin">{{if .IsPassphrase}}Host Passphrase{{else}}Pairing PIN (shown in your terminal){{end}}</label>
-    <input id="pin" name="pin" type="{{if .IsPassphrase}}password{{else}}text{{end}}" autocomplete="off" autofocus placeholder="{{if .IsPassphrase}}Enter passphrase{{else}}e.g. 482-915{{end}}">
+    <label for="pin">{{if .IsPassphrase}}Host passphrase{{else}}Pairing PIN (from terminal or tray){{end}}</label>
+    <input id="pin" name="pin" type="{{if .IsPassphrase}}password{{else}}text{{end}}" autocomplete="off" autofocus placeholder="{{if .IsPassphrase}}Enter passphrase{{else}}482-915{{end}}">
     <div class="btns">
-      <button class="approve" type="submit" name="decision" value="approve">Approve Access</button>
+      <button class="approve" type="submit" name="decision" value="approve">Approve access</button>
       <button class="deny" type="submit" name="decision" value="deny">Deny</button>
     </div>
   </form>

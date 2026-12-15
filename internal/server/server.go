@@ -278,109 +278,231 @@ const localDashboardHTML = `<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>gemini-pc-mcp — Local Control Center</title>
+<title>gemini-pc-mcp</title>
 <style>
-  :root { color-scheme: dark; }
-  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0d1117; color: #e6edf3; margin: 0; padding: 24px; }
-  .wrap { max-width: 960px; margin: 0 auto; }
-  header { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 24px; }
-  h1 { margin: 0; font-size: 22px; }
-  .pill { padding: 4px 12px; border-radius: 999px; font-size: 12px; font-weight: 600; }
-  .ok { background: #23863633; color: #3fb950; border: 1px solid #2ea04366; }
-  .paused { background: #da363333; color: #ff7b72; border: 1px solid #f8514966; }
-  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; margin-bottom: 20px; }
-  .card { background: #161b22; border: 1px solid #30363d; border-radius: 12px; padding: 18px; }
-  .label { color: #8b949e; font-size: 12px; text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 6px; }
-  .val { font-size: 15px; font-weight: 600; word-break: break-all; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
-  .pin { font-size: 26px; letter-spacing: 0.12em; color: #58a6ff; }
-  .actions { display: flex; gap: 10px; flex-wrap: wrap; }
-  button { padding: 9px 16px; border-radius: 8px; border: 1px solid #30363d; font-size: 13px; font-weight: 600; cursor: pointer; background: #21262d; color: #e6edf3; }
-  button:hover { background: #30363d; }
-  button.danger { background: #da3633; border-color: #f85149; color: #fff; }
-  button.primary { background: #238636; border-color: #2ea043; color: #fff; }
-  table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
-  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid #21262d; vertical-align: top; }
-  th { color: #8b949e; font-weight: 600; }
-  .mono { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; word-break: break-word; }
-  .err { color: #ff7b72; }
-  .good { color: #3fb950; }
+  :root {
+    --bg: #ffffff;
+    --fg: #111111;
+    --muted: #666666;
+    --line: #e5e5e5;
+    --ok: #15803d;
+    --err: #b91c1c;
+    --sans: "Segoe UI", -apple-system, BlinkMacSystemFont, Arial, sans-serif;
+    --mono: "Cascadia Mono", Consolas, ui-monospace, Menlo, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #111111;
+      --fg: #eeeeee;
+      --muted: #888888;
+      --line: #262626;
+      --ok: #4ade80;
+      --err: #f87171;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--fg);
+    font-family: var(--sans);
+    font-size: 13.5px;
+    line-height: 1.5;
+  }
+  main {
+    max-width: 760px;
+    margin: 40px auto;
+    padding: 0 20px;
+  }
+  header {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 16px;
+    padding-bottom: 12px;
+    border-bottom: 1px solid var(--line);
+  }
+  h1 {
+    margin: 0;
+    font-size: 15px;
+    font-weight: 600;
+    font-family: var(--mono);
+  }
+  .status { font-family: var(--mono); font-size: 12px; color: var(--ok); margin-left: 10px; }
+  .status.paused { color: var(--err); }
+  .actions { display: flex; gap: 14px; }
+  button {
+    padding: 0;
+    border: none;
+    background: none;
+    color: var(--fg);
+    font-family: var(--mono);
+    font-size: 12px;
+    cursor: pointer;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+  button:hover { opacity: 0.7; }
+  button.danger { color: var(--err); }
+
+  dl {
+    margin: 18px 0 28px;
+    display: grid;
+    grid-template-columns: 110px 1fr;
+    row-gap: 8px;
+    column-gap: 16px;
+    font-size: 13px;
+  }
+  dt { color: var(--muted); }
+  dd {
+    margin: 0;
+    font-family: var(--mono);
+    display: flex;
+    align-items: baseline;
+    gap: 12px;
+    min-width: 0;
+    word-break: break-all;
+  }
+  .copy { color: var(--muted); font-size: 11.5px; flex-shrink: 0; }
+
+  .log-bar {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    padding-bottom: 8px;
+    border-bottom: 1px solid var(--line);
+    margin-bottom: 4px;
+  }
+  .log-bar span { font-size: 12px; color: var(--muted); font-family: var(--mono); }
+  input {
+    border: none;
+    border-bottom: 1px solid var(--line);
+    background: transparent;
+    color: var(--fg);
+    font-family: var(--mono);
+    font-size: 12px;
+    padding: 2px 0;
+    width: 180px;
+    outline: none;
+  }
+  input:focus { border-bottom-color: var(--fg); }
+
+  table { width: 100%; border-collapse: collapse; font-family: var(--mono); font-size: 12px; }
+  td {
+    padding: 7px 8px 7px 0;
+    border-bottom: 1px solid var(--line);
+    vertical-align: top;
+  }
+  tr:last-child td { border-bottom: none; }
+  .t { color: var(--muted); white-space: nowrap; width: 70px; }
+  .s-ok { color: var(--ok); white-space: nowrap; width: 38px; }
+  .s-err { color: var(--err); white-space: nowrap; width: 38px; }
+  .n { white-space: nowrap; width: 150px; }
+  .d { color: var(--muted); text-align: right; white-space: nowrap; width: 62px; padding-right: 12px; }
+  .a { color: var(--muted); word-break: break-word; }
+  .a.err { color: var(--err); }
+  .empty { padding: 20px 0; color: var(--muted); font-family: var(--mono); font-size: 12px; }
 </style>
 </head>
 <body>
-<div class="wrap">
+<main>
   <header>
     <div>
-      <h1>gemini-pc-mcp <span id="statusBadge" class="pill ok">ACTIVE</span></h1>
+      <h1 style="display:inline">gemini-pc-mcp</h1>
+      <span id="status" class="status">running</span>
     </div>
     <div class="actions">
-      <button id="pauseBtn" onclick="togglePause()">Pause Remote Access</button>
-      <button class="danger" onclick="revokeAll()">Revoke All Tokens</button>
+      <button id="pauseBtn" onclick="togglePause()">pause</button>
+      <button class="danger" onclick="revokeAll()">revoke</button>
     </div>
   </header>
 
-  <div class="grid">
-    <div class="card">
-      <div class="label">MCP Server URL (Paste into Gemini)</div>
-      <div class="val" id="mcpUrl">—</div>
-    </div>
-    <div class="card">
-      <div class="label">Pairing PIN</div>
-      <div class="val pin" id="pin">—</div>
-    </div>
-    <div class="card">
-      <div class="label">Policy &amp; Sessions</div>
-      <div class="val" id="meta">—</div>
-    </div>
-  </div>
+  <dl>
+    <dt>endpoint</dt>
+    <dd><span id="mcpUrl">-</span><button class="copy" id="cUrl" onclick="copyEl('mcpUrl','cUrl')">copy</button></dd>
+    <dt>pairing pin</dt>
+    <dd><span id="pin">-</span><button class="copy" id="cPin" onclick="copyEl('pin','cPin')">copy</button></dd>
+    <dt>session</dt>
+    <dd id="meta">-</dd>
+  </dl>
 
-  <div class="card">
-    <div class="label">Live Tool Call Audit Log (Auto-refreshes every 2s)</div>
-    <table>
-      <thead>
-        <tr><th>Time</th><th>Tool</th><th>Client</th><th>Duration</th><th>Status</th><th>Args / Error</th></tr>
-      </thead>
-      <tbody id="auditBody"><tr><td colspan="6" style="color:#8b949e">No tool calls yet.</td></tr></tbody>
-    </table>
+  <div class="log-bar">
+    <span id="logLabel">activity (0)</span>
+    <input id="q" type="search" placeholder="filter..." oninput="renderAudit()">
   </div>
-</div>
+  <table>
+    <tbody id="auditBody">
+      <tr><td class="empty">no tool calls yet</td></tr>
+    </tbody>
+  </table>
+</main>
 <script>
-let currentPaused = false;
-async function refresh() {
-  try {
-    const r = await fetch('/api/status');
-    const d = await r.json();
-    currentPaused = !!d.paused;
-    const badge = document.getElementById('statusBadge');
-    badge.textContent = currentPaused ? 'PAUSED (KILL-SWITCH)' : 'ACTIVE';
-    badge.className = 'pill ' + (currentPaused ? 'paused' : 'ok');
-    const pbtn = document.getElementById('pauseBtn');
-    pbtn.textContent = currentPaused ? 'Resume Remote Access' : 'Pause Remote Access';
-    pbtn.className = currentPaused ? 'primary' : '';
-    document.getElementById('mcpUrl').textContent = d.mcp_url || '(no public tunnel URL set)';
-    document.getElementById('pin').textContent = d.pairing_pin || '—';
-    document.getElementById('meta').textContent = 'Profile: ' + d.profile + ' | Clients: ' + d.clients_count + ' | Active Tokens: ' + d.access_tokens;
+let paused = false;
+let rows = [];
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
-    const rows = (d.recent_audit || []).slice().reverse();
-    const tbody = document.getElementById('auditBody');
-    if (!rows.length) {
-      tbody.innerHTML = '<tr><td colspan="6" style="color:#8b949e">No tool calls yet.</td></tr>';
-      return;
-    }
-    tbody.innerHTML = rows.map(ev => {
-      const t = new Date(ev.ts).toLocaleTimeString();
-      const status = ev.ok ? '<span class="good">OK</span>' : '<span class="err">ERR</span>';
-      const detail = ev.error ? '<span class="err">' + esc(ev.error) + '</span>' : esc(ev.args || '');
-      return '<tr><td>' + esc(t) + '</td><td class="mono">' + esc(ev.tool) + '</td><td class="mono">' + esc(ev.client_id || '') + '</td><td>' + ev.duration_ms + 'ms</td><td>' + status + '</td><td class="mono">' + detail + '</td></tr>';
-    }).join('');
+async function copyEl(id, btnId) {
+  const v = document.getElementById(id).textContent.trim();
+  if (!v || v === '-') return;
+  try {
+    await navigator.clipboard.writeText(v);
+    const b = document.getElementById(btnId);
+    b.textContent = 'copied';
+    setTimeout(() => b.textContent = 'copy', 1000);
   } catch (e) {}
 }
-function esc(s) { return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+
+function renderAudit() {
+  const q = (document.getElementById('q').value || '').trim().toLowerCase();
+  const list = q ? rows.filter(e =>
+    (e.tool || '').toLowerCase().includes(q) ||
+    (e.args || '').toLowerCase().includes(q) ||
+    (e.error || '').toLowerCase().includes(q)
+  ) : rows;
+  document.getElementById('logLabel').textContent = 'activity (' + list.length + ')';
+  const tb = document.getElementById('auditBody');
+  if (!list.length) {
+    tb.innerHTML = '<tr><td class="empty">' + (q ? 'no matches' : 'no tool calls yet') + '</td></tr>';
+    return;
+  }
+  tb.innerHTML = list.map(e => {
+    const t = new Date(e.ts).toLocaleTimeString([], { hour12: false });
+    const sc = e.ok ? 's-ok' : 's-err';
+    const st = e.ok ? 'ok' : 'err';
+    const detail = e.error ? esc(e.error) : esc(e.args || '');
+    return '<tr>' +
+      '<td class="t">' + esc(t) + '</td>' +
+      '<td class="' + sc + '">' + st + '</td>' +
+      '<td class="n">' + esc(e.tool) + '</td>' +
+      '<td class="d">' + e.duration_ms + 'ms</td>' +
+      '<td class="a' + (e.error ? ' err' : '') + '">' + detail + '</td>' +
+    '</tr>';
+  }).join('');
+}
+
+async function refresh() {
+  try {
+    const d = await (await fetch('/api/status')).json();
+    paused = !!d.paused;
+    const st = document.getElementById('status');
+    st.textContent = paused ? 'paused' : 'running';
+    st.className = 'status' + (paused ? ' paused' : '');
+    document.getElementById('pauseBtn').textContent = paused ? 'resume' : 'pause';
+    document.getElementById('mcpUrl').textContent = d.mcp_url || 'localhost only';
+    document.getElementById('pin').textContent = d.pairing_pin || '-';
+    document.getElementById('meta').textContent =
+      (d.profile || '-') + '  /  ' + (d.clients_count || 0) + ' clients  /  ' + (d.access_tokens || 0) + ' active tokens';
+    rows = (d.recent_audit || []).slice().reverse();
+    renderAudit();
+  } catch (e) {}
+}
+
 async function togglePause() {
-  await fetch('/api/pause', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ paused: !currentPaused }) });
+  await fetch('/api/pause', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ paused: !paused }) });
   refresh();
 }
 async function revokeAll() {
-  if (!confirm('Revoke all paired clients and tokens? Gemini will need to re-authorize.')) return;
+  if (!confirm('Revoke all paired clients and tokens?')) return;
   await fetch('/api/revoke', { method: 'POST' });
   refresh();
 }
