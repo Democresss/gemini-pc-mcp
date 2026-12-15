@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="docs/assets/icon.svg" width="72" height="72" alt="gemini-pc-mcp icon" />
+
 # gemini-pc-mcp
 
 Control your Windows PC from the Gemini web or mobile app, or from any local MCP client.
@@ -15,6 +17,10 @@ Control your Windows PC from the Gemini web or mobile app, or from any local MCP
 `gemini-pc-mcp` is a single ~13 MB Go binary that turns your Windows machine into a connected MCP app for Gemini. No Python, no Node, no Docker, and no third-party relay server.
 
 Ask Gemini from your browser or phone to open apps, look at your screen, click buttons, type text, read or edit local files, run PowerShell commands, or check what is slowing down your laptop.
+
+<p align="center">
+  <img src="docs/assets/demo-gemini.png" width="760" alt="Gemini controlling Calculator, Chrome, and Notepad on Windows via gemini-pc-mcp" />
+</p>
 
 ## What you can use it for
 
