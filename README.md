@@ -25,28 +25,38 @@ Ask Gemini from your browser or phone to open apps, look at your screen, click b
 
 ## Example prompts
 
-Once paired as `@PC Control` in Gemini, just describe what you want in plain English:
+Works best in **Gemini Task mode** for long, multi-step computer-use workflows (Task mode gives Gemini a larger step budget and better planning across multiple apps).
+
+Once paired as `@PC Control` in Gemini, just describe the end goal:
 
 ```text
-@PC Control open Calculator, switch it to Scientific mode, calculate 144 x 25,
-then open Notepad, type the result, and save it to my Desktop as calc_test.txt
+@PC Control open my repo in C:\Projects\api-server, run the test suite, inspect
+any failing test files, fix the bug, re-run the tests until green, and send me
+a desktop notification with a summary of what changed
 ```
 
 ```text
-@PC Control open Chrome, go to news.ycombinator.com, grab the top 3 posts,
-paste their titles into a fresh Notepad window, and send me a notification
+@PC Control open Chrome, check the top 5 Hacker News stories and my open GitHub
+notifications, draft a short daily briefing in a new Notion or Notepad window,
+and save a backup copy to my Desktop as briefing.md
 ```
 
 ```text
-@PC Control check what is eating my RAM right now and list the top 5 processes
+@PC Control look at the error screenshot in my Pictures\Screenshots folder,
+find which local service on my PC is causing it, restart the process, and
+verify the port is listening again
 ```
 
 ```text
-@PC Control find my latest screenshot in Pictures, look at it, and explain the error shown
+@PC Control set up my work desktop: open VS Code in C:\Projects\app on the
+left half of the screen, Chrome with localhost:3000 on the right half, start
+the dev server in a persistent terminal session, and tell me when it is live
 ```
 
 ```text
-@PC Control lock my PC screen
+@PC Control audit my Downloads folder, group all PDFs, installers, and images
+into clean subfolders, move duplicate installers older than 30 days to the
+Recycle Bin, and lock my screen when you finish
 ```
 
 ## Is it secure? Where does your data go?

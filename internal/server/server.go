@@ -29,9 +29,12 @@ var Version = "0.1.0-dev"
 // NewMCPServer constructs the MCP server and registers all tool packs and resources.
 func NewMCPServer(deps tools.Dependencies) *mcp.Server {
 	srv := mcp.NewServer(&mcp.Implementation{
-		Name:    "gemini-pc-mcp",
-		Title:   "PC Control",
-		Version: Version,
+		Name:        "gemini-pc-mcp",
+		Title:       "PC Control",
+		Description: "Full-control Windows Computer-Use MCP server for shell, files, screen vision, UI automation, mouse/keyboard, and window management.",
+		Version:     Version,
+		WebsiteURL:  "https://github.com/Waddah0-0/gemini-pc-mcp",
+		Icons:       serverIcons(),
 	}, &mcp.ServerOptions{
 		Instructions: "Full-control host computer MCP server. Provides shell execution & interactive sessions, process management, filesystem read/write/edit/search/manage, DPI-aware screen vision, mouse/keyboard input, gui_batch multi-step automation (prefer gui_batch with capture_after=true for multi-click/type workflows to minimize roundtrips), fast Windows UI Automation inspection, window/app management, clipboard, notifications, and media control.",
 	})
@@ -71,7 +74,8 @@ func NewHTTPHandler(mcpSrv *mcp.Server, authSrv *auth.Server, pol *policy.Engine
 	)
 	mux.Handle("/mcp", allowedHostMiddleware(authSrv, authSrv.RequireBearerMiddleware(mcpHandler)))
 
-	// 3. Health check endpoint.
+	// 3. Health check and icon/favicon routes.
+	registerIconRoutes(mux)
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
