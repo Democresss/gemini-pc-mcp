@@ -335,33 +335,35 @@ func sendUnicodeText(text string) error {
 	if text == "" {
 		return nil
 	}
-	var inputs []winKeybdInput
+	// Send one character (down+up) per SendInput call with brief pacing.
+	// Batching many KEYEVENTF_UNICODE events into a single SendInput call overflows
+	// Windows 11 WinUI 3 / TSF input queues (e.g., Notepad) and causes dropped or
+	// repeated characters.
 	for _, r := range text {
 		switch r {
 		case '\n':
-			inputs = append(inputs, makeKeyInput(0x0D, false, false), makeKeyInput(0x0D, false, true))
+			if err := sendKeyTap(0x0D, false); err != nil {
+				return err
+			}
+			time.Sleep(18 * time.Millisecond)
 		case '\r':
 			continue
 		case '\t':
-			inputs = append(inputs, makeKeyInput(0x09, false, false), makeKeyInput(0x09, false, true))
+			if err := sendKeyTap(0x09, false); err != nil {
+				return err
+			}
+			time.Sleep(12 * time.Millisecond)
 		default:
 			for _, u16 := range utf16.Encode([]rune{r}) {
-				inputs = append(inputs,
-					winKeybdInput{Type: inputKeyboard, KI: keybdInput{Scan: u16, Flags: keyEventFUnicode}},
-					winKeybdInput{Type: inputKeyboard, KI: keybdInput{Scan: u16, Flags: keyEventFUnicode | keyEventFKeyUp}},
-				)
+				pair := []winKeybdInput{
+					{Type: inputKeyboard, KI: keybdInput{Scan: u16, Flags: keyEventFUnicode}},
+					{Type: inputKeyboard, KI: keybdInput{Scan: u16, Flags: keyEventFUnicode | keyEventFKeyUp}},
+				}
+				if err := sendKeybdInputs(pair); err != nil {
+					return err
+				}
 			}
-		}
-	}
-	// Send in small chunks to avoid overflowing the Win32 input queue on long text.
-	const chunk = 64
-	for i := 0; i < len(inputs); i += chunk {
-		end := min(i+chunk, len(inputs))
-		if err := sendKeybdInputs(inputs[i:end]); err != nil {
-			return err
-		}
-		if end < len(inputs) {
-			time.Sleep(10 * time.Millisecond)
+			time.Sleep(8 * time.Millisecond)
 		}
 	}
 	return nil

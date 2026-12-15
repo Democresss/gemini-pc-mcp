@@ -61,4 +61,4 @@ ui:
   # Glow edge thickness in pixels (4 to 32)
   border_thickness: 10
   # Seconds of inactivity before automatically hiding the overlay
-  idle_hide_sec: 5
+  idle_hide_sec: 7

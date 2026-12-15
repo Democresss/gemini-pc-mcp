@@ -14,6 +14,8 @@ type Options struct {
 type Overlay interface {
 	// Pulse shows (or keeps alive) the glowing border and updates the top status pill text.
 	Pulse(label string)
+	// Extend resets the idle timer only if the overlay is already visible (no-op when hidden).
+	Extend(label string)
 	// Hide immediately hides the overlay.
 	Hide()
 	// Close destroys the overlay resources and stops its background thread.
@@ -22,6 +24,7 @@ type Overlay interface {
 
 type noopOverlay struct{}
 
-func (noopOverlay) Pulse(string) {}
-func (noopOverlay) Hide()        {}
-func (noopOverlay) Close() error { return nil }
+func (noopOverlay) Pulse(string)  {}
+func (noopOverlay) Extend(string) {}
+func (noopOverlay) Hide()         {}
+func (noopOverlay) Close() error  { return nil }
