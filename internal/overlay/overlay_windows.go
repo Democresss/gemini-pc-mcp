@@ -218,7 +218,7 @@ func New(opts Options) Overlay {
 	}
 	idle := opts.IdleHideAfter
 	if idle <= 0 {
-		idle = 5 * time.Second
+		idle = 7 * time.Second
 	}
 
 	r, g, b := parseHexColor(opts.BorderColorHex)
@@ -258,6 +258,22 @@ func (o *winOverlay) Pulse(label string) {
 	}
 	o.mu.Lock()
 	o.label = label
+	o.mu.Unlock()
+	procPostMessageW.Call(o.borderHwnd, wmAppShow, 0, 0)
+}
+
+func (o *winOverlay) Extend(label string) {
+	if o.borderHwnd == 0 {
+		return
+	}
+	o.mu.Lock()
+	if !o.visible {
+		o.mu.Unlock()
+		return
+	}
+	if strings.TrimSpace(label) != "" {
+		o.label = label
+	}
 	o.mu.Unlock()
 	procPostMessageW.Call(o.borderHwnd, wmAppShow, 0, 0)
 }

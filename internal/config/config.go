@@ -148,7 +148,7 @@ func DefaultConfig() *Config {
 			SmoothMouse:     &t,
 			BorderColor:     "#4285F4",
 			BorderThickness: 10,
-			IdleHideSec:     5,
+			IdleHideSec:     7,
 		},
 	}
 }
@@ -269,7 +269,7 @@ func (c *Config) applyDefaults() {
 		c.UI.BorderThickness = 10
 	}
 	if c.UI.IdleHideSec <= 0 {
-		c.UI.IdleHideSec = 5
+		c.UI.IdleHideSec = 7
 	}
 }
 

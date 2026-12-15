@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -31,6 +33,9 @@ var (
 	procPostMessageW             = user32.NewProc("PostMessageW")
 	procGetWindowThreadProcessId = user32.NewProc("GetWindowThreadProcessId")
 	procBringWindowToTop         = user32.NewProc("BringWindowToTop")
+	procAttachThreadInput        = user32.NewProc("AttachThreadInput")
+	procAllowSetForegroundWindow = user32.NewProc("AllowSetForegroundWindow")
+	procGetCurrentThreadId       = kernel32.NewProc("GetCurrentThreadId")
 
 	procDwmGetWindowAttribute = dwmapi.NewProc("DwmGetWindowAttribute")
 	procShellExecuteW         = shell32.NewProc("ShellExecuteW")
@@ -42,10 +47,17 @@ const (
 	swRestore  = 9
 	swShow     = 5
 
+	swpNoSize     = 0x0001
+	swpNoMove     = 0x0002
 	swpNoZOrder   = 0x0004
 	swpShowWindow = 0x0040
 	wmClose       = 0x0010
 	dwmwaCloaked  = 14
+
+	hwndTop       = uintptr(0)
+	hwndTopMost   = ^uintptr(0)     // (HWND)-1
+	hwndNoTopMost = ^uintptr(1)     // (HWND)-2
+	asfwAny       = uintptr(0xFFFFFFFF)
 )
 
 // ListWindows enumerates visible top-level desktop windows (skipping cloaked background UWP windows).
@@ -128,17 +140,12 @@ func (b *windowsBackend) ManageWindow(ctx context.Context, req WindowManageReque
 	action := strings.ToLower(strings.TrimSpace(req.Action))
 	switch action {
 	case "focus":
-		if iconic, _, _ := procIsIconic.Call(hwnd); iconic != 0 {
-			procShowWindow.Call(hwnd, swRestore)
-		} else {
-			procShowWindow.Call(hwnd, swShow)
-		}
-		procBringWindowToTop.Call(hwnd)
-		procSetForegroundWindow.Call(hwnd)
+		forceFocusWindow(hwnd)
 	case "minimize":
 		procShowWindow.Call(hwnd, swMinimize)
 	case "maximize":
 		procShowWindow.Call(hwnd, swMaximize)
+		forceFocusWindow(hwnd)
 	case "restore":
 		procShowWindow.Call(hwnd, swRestore)
 	case "close":
@@ -148,7 +155,8 @@ func (b *windowsBackend) ManageWindow(ctx context.Context, req WindowManageReque
 			return nil, errors.New("width and height must be > 0 for move_resize")
 		}
 		procShowWindow.Call(hwnd, swRestore)
-		procSetWindowPos.Call(hwnd, 0, uintptr(int32(req.X)), uintptr(int32(req.Y)), uintptr(int32(req.Width)), uintptr(int32(req.Height)), swpNoZOrder|swpShowWindow)
+		procSetWindowPos.Call(hwnd, hwndTop, uintptr(int32(req.X)), uintptr(int32(req.Y)), uintptr(int32(req.Width)), uintptr(int32(req.Height)), swpShowWindow)
+		forceFocusWindow(hwnd)
 	default:
 		return nil, fmt.Errorf("unsupported window action %q", req.Action)
 	}
@@ -239,4 +247,64 @@ func queryProcessName(pid uint32) string {
 		return ""
 	}
 	return filepath.Base(windows.UTF16ToString(buf[:size]))
+}
+
+// forceFocusWindow reliably brings hwnd to the foreground even when called from a
+// background process while another application holds the Windows foreground lock.
+func forceFocusWindow(hwnd uintptr) {
+	if hwnd == 0 {
+		return
+	}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	if iconic, _, _ := procIsIconic.Call(hwnd); iconic != 0 {
+		procShowWindow.Call(hwnd, swRestore)
+	} else {
+		procShowWindow.Call(hwnd, swShow)
+	}
+
+	procAllowSetForegroundWindow.Call(asfwAny)
+
+	fg, _, _ := procGetForegroundWindow.Call()
+	curTID, _, _ := procGetCurrentThreadId.Call()
+	var fgPID, targetPID uint32
+	var fgTID, targetTID uintptr
+	if fg != 0 {
+		fgTID, _, _ = procGetWindowThreadProcessId.Call(fg, uintptr(unsafe.Pointer(&fgPID)))
+	}
+	targetTID, _, _ = procGetWindowThreadProcessId.Call(hwnd, uintptr(unsafe.Pointer(&targetPID)))
+
+	attachedFg := false
+	if fgTID != 0 && fgTID != curTID {
+		r, _, _ := procAttachThreadInput.Call(curTID, fgTID, 1)
+		attachedFg = r != 0
+	}
+	attachedTarget := false
+	if targetTID != 0 && targetTID != curTID && targetTID != fgTID {
+		r, _, _ := procAttachThreadInput.Call(curTID, targetTID, 1)
+		attachedTarget = r != 0
+	}
+
+	// Briefly lift via TOPMOST -> NOTOPMOST so UWP/WinUI windows reliably jump above the current app.
+	procSetWindowPos.Call(hwnd, hwndTopMost, 0, 0, 0, 0, swpNoMove|swpNoSize|swpShowWindow)
+	procSetWindowPos.Call(hwnd, hwndNoTopMost, 0, 0, 0, 0, swpNoMove|swpNoSize|swpShowWindow)
+	procBringWindowToTop.Call(hwnd)
+	procSetForegroundWindow.Call(hwnd)
+
+	if attachedTarget {
+		procAttachThreadInput.Call(curTID, targetTID, 0)
+	}
+	if attachedFg {
+		procAttachThreadInput.Call(curTID, fgTID, 0)
+	}
+
+	// Fallback: if Windows foreground lock still blocked activation, send a quick Alt tap
+	// to clear the lock timeout and retry SetForegroundWindow.
+	if curFg, _, _ := procGetForegroundWindow.Call(); curFg != hwnd {
+		_ = sendKeyTap(0x12, false) // VK_MENU (Alt)
+		time.Sleep(25 * time.Millisecond)
+		procBringWindowToTop.Call(hwnd)
+		procSetForegroundWindow.Call(hwnd)
+	}
 }

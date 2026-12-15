@@ -168,8 +168,17 @@ func cmdStart(args []string) error {
 		Transport: mode,
 		PublicURL: cfg.Server.PublicURL,
 		OnActivity: func(toolName, label string) {
+			if toolName == "notify" {
+				// Notifications typically signal the end of a task; drop the border right away.
+				ov.Hide()
+				return
+			}
 			if cfg.UI.OverlayMode == "all" || tools.IsGUITool(toolName) {
 				ov.Pulse(label)
+			} else {
+				// Keep an already-active GUI overlay alive across mid-task shell/window lookups,
+				// while keeping pure background tasks completely invisible.
+				ov.Extend(label)
 			}
 		},
 	})
