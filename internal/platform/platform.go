@@ -138,6 +138,14 @@ type UIElement struct {
 	Enabled      bool   `json:"enabled"`
 }
 
+// UIInspectOptions configures Windows UI Automation tree inspection.
+type UIInspectOptions struct {
+	WindowHandle    uint64
+	MaxElements     int
+	InteractiveOnly bool   // filter to clickable/editable controls natively in UIA
+	Query           string // optional case-insensitive substring match on name or automation_id
+}
+
 // Platform defines the OS-abstracted capabilities implemented per operating system.
 type Platform interface {
 	InitDPI() error
@@ -156,6 +164,7 @@ type Platform interface {
 	CaptureScreen(ctx context.Context, opts ScreenCaptureOptions) (*ScreenCaptureResult, error)
 
 	// Input Automation
+	SetSmoothMouse(enabled bool)
 	MouseAction(ctx context.Context, req MouseActionRequest) error
 	KeyboardAction(ctx context.Context, req KeyboardActionRequest) error
 
@@ -163,7 +172,7 @@ type Platform interface {
 	ListWindows(ctx context.Context, filter string) ([]WindowInfo, error)
 	ManageWindow(ctx context.Context, req WindowManageRequest) (*WindowInfo, error)
 	LaunchApp(ctx context.Context, target, args, workingDir string) error
-	InspectUI(ctx context.Context, windowHandle uint64, maxDepth, maxElements int) ([]UIElement, string, error)
+	InspectUI(ctx context.Context, opts UIInspectOptions) ([]UIElement, string, error)
 
 	// Notifications & Media
 	Notify(ctx context.Context, title, message string) error

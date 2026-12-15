@@ -79,11 +79,17 @@ type processMemoryCounters struct {
 	PeakPagefileUsage          uintptr
 }
 
-type windowsBackend struct{}
+type windowsBackend struct {
+	smoothMouse bool
+}
 
 // New returns the native Windows Platform implementation (pure Go Win32 syscalls, no CGo).
 func New() Platform {
-	return &windowsBackend{}
+	return &windowsBackend{smoothMouse: true}
+}
+
+func (b *windowsBackend) SetSmoothMouse(enabled bool) {
+	b.smoothMouse = enabled
 }
 
 // InitDPI enables Per-Monitor DPI Awareness v2 so screenshots and mouse coordinates stay 1:1.

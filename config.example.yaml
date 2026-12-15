@@ -46,3 +46,17 @@ policy:
   denied_paths: []
   # Audit log path (empty = default %LOCALAPPDATA%\gemini-pc-mcp\audit.jsonl)
   audit_log_path: ""
+
+ui:
+  # Show a glowing click-through screen border while Gemini is controlling your PC
+  overlay_enabled: true
+  # When to show the overlay: "gui" (only during screen/mouse/keyboard/UI tools, default) or "all" (every tool call)
+  overlay_mode: "gui"
+  # Smoothly animate mouse movement instead of teleporting the cursor
+  smooth_mouse: true
+  # Hex color for the glowing screen border (default Gemini blue)
+  border_color: "#4285F4"
+  # Glow edge thickness in pixels (4 to 32)
+  border_thickness: 10
+  # Seconds of inactivity before automatically hiding the overlay
+  idle_hide_sec: 5

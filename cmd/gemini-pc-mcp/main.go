@@ -18,6 +18,7 @@ import (
 
 	"github.com/Waddah0-0/gemini-pc-mcp/internal/auth"
 	"github.com/Waddah0-0/gemini-pc-mcp/internal/config"
+	"github.com/Waddah0-0/gemini-pc-mcp/internal/overlay"
 	"github.com/Waddah0-0/gemini-pc-mcp/internal/platform"
 	"github.com/Waddah0-0/gemini-pc-mcp/internal/policy"
 	"github.com/Waddah0-0/gemini-pc-mcp/internal/server"
@@ -91,6 +92,8 @@ func cmdStart(args []string) error {
 	publicURL := fs.String("public-url", "", "External HTTPS base URL (when using your own tunnel/proxy)")
 	profile := fs.String("profile", "", "Permission profile: full, balanced, or readonly")
 	passphrase := fs.String("passphrase", "", "Optional consent passphrase (overrides random Pairing PIN)")
+	noOverlay := fs.Bool("no-overlay", false, "Disable the glowing screen-edge overlay while Gemini controls your PC")
+	noSmoothMouse := fs.Bool("no-smooth-mouse", false, "Disable smooth eased mouse animation (teleport cursor instantly)")
 	_ = fs.Parse(args)
 
 	cfg, err := config.Load(*cfgPath)
@@ -118,18 +121,35 @@ func cmdStart(args []string) error {
 	if *passphrase != "" {
 		cfg.Auth.Passphrase = *passphrase
 	}
+	if *noOverlay {
+		f := false
+		cfg.UI.OverlayEnabled = &f
+	}
+	if *noSmoothMouse {
+		f := false
+		cfg.UI.SmoothMouse = &f
+	}
 	if err := cfg.Validate(); err != nil {
 		return err
 	}
 
 	plat := platform.New()
 	_ = plat.InitDPI()
+	plat.SetSmoothMouse(cfg.UI.SmoothMouseActive())
 
 	pol, err := policy.New(cfg.Policy)
 	if err != nil {
 		return err
 	}
 	defer pol.Close()
+
+	ov := overlay.New(overlay.Options{
+		Enabled:         cfg.UI.OverlayActive(),
+		BorderColorHex:  cfg.UI.BorderColor,
+		BorderThickness: cfg.UI.BorderThickness,
+		IdleHideAfter:   time.Duration(cfg.UI.IdleHideSec) * time.Second,
+	})
+	defer ov.Close()
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -139,6 +159,11 @@ func cmdStart(args []string) error {
 		Policy:    pol,
 		Platform:  plat,
 		Transport: mode,
+		OnActivity: func(toolName, label string) {
+			if cfg.UI.OverlayMode == "all" || tools.IsGUITool(toolName) {
+				ov.Pulse(label)
+			}
+		},
 	})
 
 	if mode == "stdio" {

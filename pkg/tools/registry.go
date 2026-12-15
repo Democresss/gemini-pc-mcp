@@ -14,9 +14,63 @@ import (
 
 // Dependencies bundles shared runtime services injected into every tool pack.
 type Dependencies struct {
-	Policy    *policy.Engine
-	Platform  platform.Platform
-	Transport string // "http" or "stdio"
+	Policy     *policy.Engine
+	Platform   platform.Platform
+	Transport  string // "http" or "stdio"
+	OnActivity func(toolName, label string)
+}
+
+// IsGUITool reports whether a tool performs active screen/GUI computer use.
+func IsGUITool(name string) bool {
+	switch name {
+	case "screen_capture", "mouse_action", "keyboard_action", "gui_batch",
+		"ui_inspect", "ui_click", "window_manage", "app_launch":
+		return true
+	default:
+		return false
+	}
+}
+
+func activityLabel(tool *mcp.Tool) string {
+	switch tool.Name {
+	case "screen_capture":
+		return "Gemini · Viewing screen"
+	case "screen_info":
+		return "Gemini · Checking displays"
+	case "mouse_action":
+		return "Gemini · Moving mouse"
+	case "keyboard_action":
+		return "Gemini · Typing / key input"
+	case "gui_batch":
+		return "Gemini · Running GUI sequence"
+	case "ui_inspect":
+		return "Gemini · Inspecting UI"
+	case "ui_click":
+		return "Gemini · Clicking UI element"
+	case "window_list":
+		return "Gemini · Checking windows"
+	case "window_manage":
+		return "Gemini · Managing window"
+	case "app_launch":
+		return "Gemini · Opening app"
+	case "shell_exec":
+		return "Gemini · Running command"
+	case "shell_session_start", "shell_session_send", "shell_session_close":
+		return "Gemini · Interactive terminal"
+	case "fs_read", "fs_write", "fs_edit", "fs_list", "fs_search", "fs_manage":
+		return "Gemini · Working with files"
+	case "clipboard_get", "clipboard_set":
+		return "Gemini · Using clipboard"
+	case "notify":
+		return "Gemini · Sending notification"
+	case "media_control":
+		return "Gemini · Adjusting media"
+	default:
+		if tool.Title != "" {
+			return "Gemini · " + tool.Title
+		}
+		return "Gemini · " + tool.Name
+	}
 }
 
 // BoolPtr returns a pointer to b (convenience for ToolAnnotations.DestructiveHint / OpenWorldHint).
@@ -56,6 +110,10 @@ func Register[In, Out any](
 				Error:      err.Error(),
 			})
 			return nil, zero, err
+		}
+
+		if deps.OnActivity != nil {
+			deps.OnActivity(tool.Name, activityLabel(tool))
 		}
 
 		out, err := handler(ctx, input)
@@ -109,6 +167,10 @@ func RegisterRaw[In any](
 				Error:      err.Error(),
 			})
 			return nil, nil, err
+		}
+
+		if deps.OnActivity != nil {
+			deps.OnActivity(tool.Name, activityLabel(tool))
 		}
 
 		res, err := handler(ctx, input)

@@ -33,7 +33,7 @@ func NewMCPServer(deps tools.Dependencies) *mcp.Server {
 		Title:   "PC Control",
 		Version: Version,
 	}, &mcp.ServerOptions{
-		Instructions: "Full-control host computer MCP server. Provides shell execution & interactive sessions, process management, filesystem read/write/edit/search/manage, DPI-aware screen vision, mouse/keyboard input, Windows UI Automation inspection, window/app management, clipboard, notifications, and media control.",
+		Instructions: "Full-control host computer MCP server. Provides shell execution & interactive sessions, process management, filesystem read/write/edit/search/manage, DPI-aware screen vision, mouse/keyboard input, gui_batch multi-step automation (prefer gui_batch with capture_after=true for multi-click/type workflows to minimize roundtrips), fast Windows UI Automation inspection, window/app management, clipboard, notifications, and media control.",
 	})
 
 	shell.Register(srv, deps)
@@ -65,7 +65,7 @@ func NewHTTPHandler(mcpSrv *mcp.Server, authSrv *auth.Server, pol *policy.Engine
 			return mcpSrv
 		},
 		&mcp.StreamableHTTPOptions{
-			SessionTimeout:             2 * time.Hour,
+			Stateless:                  true,
 			DisableLocalhostProtection: true,
 		},
 	)

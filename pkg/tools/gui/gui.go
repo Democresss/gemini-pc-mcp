@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -38,14 +40,16 @@ func (c *captureState) mapScreenshotCoord(x, y int) (int, int, error) {
 	return px, py, nil
 }
 
-// Register adds all screen vision, mouse, keyboard, and UI automation tools.
+// Register adds all screen vision, mouse, keyboard, batch automation, and UI automation tools.
 func Register(srv *mcp.Server, deps tools.Dependencies) {
 	state := &captureState{}
 	registerScreenInfo(srv, deps)
 	registerScreenCapture(srv, deps, state)
 	registerMouseAction(srv, deps, state)
 	registerKeyboardAction(srv, deps)
+	registerGUIBatch(srv, deps, state)
 	registerUIInspect(srv, deps)
+	registerUIClick(srv, deps)
 }
 
 type emptyInput struct{}
@@ -233,10 +237,177 @@ func registerKeyboardAction(srv *mcp.Server, deps tools.Dependencies) {
 	})
 }
 
+type batchStep struct {
+	Type         string   `json:"type" jsonschema:"Step type: move, click, double_click, right_click, drag, scroll, ui_click, type_text, key_press, key_combo, or sleep"`
+	X            int      `json:"x,omitempty" jsonschema:"X coordinate (for mouse steps)"`
+	Y            int      `json:"y,omitempty" jsonschema:"Y coordinate (for mouse steps)"`
+	EndX         int      `json:"end_x,omitempty" jsonschema:"End X coordinate (for drag)"`
+	EndY         int      `json:"end_y,omitempty" jsonschema:"End Y coordinate (for drag)"`
+	Delta        int      `json:"delta,omitempty" jsonschema:"Scroll wheel delta (for scroll)"`
+	CoordSpace   string   `json:"coord_space,omitempty" jsonschema:"physical (default) or screenshot"`
+	Name         string   `json:"name,omitempty" jsonschema:"Element name or automation_id to find and click live (for ui_click)"`
+	ControlType  string   `json:"control_type,omitempty" jsonschema:"Optional UIA control type filter for ui_click (e.g. Button, Edit, MenuItem, TabItem)"`
+	WindowHandle uint64   `json:"window_handle,omitempty" jsonschema:"Optional target window handle for ui_click"`
+	Text         string   `json:"text,omitempty" jsonschema:"Text to type (for type_text)"`
+	Key          string   `json:"key,omitempty" jsonschema:"Key name (for key_press)"`
+	Keys         []string `json:"keys,omitempty" jsonschema:"Key combination (for key_combo)"`
+	Ms           int      `json:"ms,omitempty" jsonschema:"Milliseconds to wait (for sleep, max 10000)"`
+}
+
+type guiBatchInput struct {
+	Actions      []batchStep `json:"actions" jsonschema:"Ordered list of GUI actions to execute in one roundtrip (max 50 steps)"`
+	StepDelayMs  int         `json:"step_delay_ms,omitempty" jsonschema:"Optional pause in milliseconds between steps (default 80, max 2000)"`
+	CaptureAfter bool        `json:"capture_after,omitempty" jsonschema:"If true, capture and return a screenshot after the batch finishes"`
+	MaxWidth     int         `json:"max_width,omitempty" jsonschema:"Optional screenshot width cap when capture_after=true (default 1280)"`
+}
+
+func registerGUIBatch(srv *mcp.Server, deps tools.Dependencies, state *captureState) {
+	tools.RegisterRaw(srv, deps, &mcp.Tool{
+		Name:        "gui_batch",
+		Title:       "Execute Multi-Step GUI Batch",
+		Description: "Execute a sequence of mouse clicks, ui_click (live semantic lookup by element name), typing, key combos, and short sleeps in one fast tool call, optionally returning a screenshot (capture_after=true). Only batch fixed-coordinate clicks when layout won't shift; use ui_click or end the batch with capture_after=true whenever an action opens a new dialog, menu, or page.",
+		Annotations: &mcp.ToolAnnotations{
+			Title:           "Execute Multi-Step GUI Batch",
+			ReadOnlyHint:    false,
+			DestructiveHint: tools.BoolPtr(true),
+			OpenWorldHint:   tools.BoolPtr(false),
+		},
+	}, func(ctx context.Context, in guiBatchInput) (*mcp.CallToolResult, error) {
+		if len(in.Actions) == 0 {
+			return nil, errors.New("actions list must not be empty")
+		}
+		if len(in.Actions) > 50 {
+			return nil, errors.New("actions list exceeds maximum of 50 steps")
+		}
+		stepDelay := in.StepDelayMs
+		if stepDelay <= 0 {
+			stepDelay = 80
+		}
+		if stepDelay > 2000 {
+			stepDelay = 2000
+		}
+
+		for idx, step := range in.Actions {
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			default:
+			}
+
+			kind := strings.ToLower(strings.TrimSpace(step.Type))
+			switch kind {
+			case "sleep", "wait":
+				ms := step.Ms
+				if ms <= 0 {
+					ms = 250
+				}
+				if ms > 10000 {
+					ms = 10000
+				}
+				select {
+				case <-time.After(time.Duration(ms) * time.Millisecond):
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			case "move", "click", "double_click", "right_click", "middle_click", "drag", "scroll":
+				if deps.OnActivity != nil {
+					deps.OnActivity("gui_batch", fmt.Sprintf("Gemini · Step %d/%d (%s)", idx+1, len(in.Actions), kind))
+				}
+				px, py := step.X, step.Y
+				endX, endY := step.EndX, step.EndY
+				if strings.EqualFold(strings.TrimSpace(step.CoordSpace), "screenshot") {
+					var err error
+					px, py, err = state.mapScreenshotCoord(step.X, step.Y)
+					if err != nil {
+						return nil, fmt.Errorf("step %d: %w", idx+1, err)
+					}
+					if kind == "drag" {
+						endX, endY, err = state.mapScreenshotCoord(step.EndX, step.EndY)
+						if err != nil {
+							return nil, fmt.Errorf("step %d: %w", idx+1, err)
+						}
+					}
+				}
+				if err := deps.Platform.MouseAction(ctx, platform.MouseActionRequest{
+					Action: kind,
+					X:      px,
+					Y:      py,
+					EndX:   endX,
+					EndY:   endY,
+					Delta:  step.Delta,
+				}); err != nil {
+					return nil, fmt.Errorf("step %d (%s): %w", idx+1, kind, err)
+				}
+			case "ui_click":
+				if deps.OnActivity != nil {
+					deps.OnActivity("gui_batch", fmt.Sprintf("Gemini · Step %d/%d (click %s)", idx+1, len(in.Actions), step.Name))
+				}
+				el, err := findUIElement(ctx, deps.Platform, step.WindowHandle, step.Name, step.ControlType)
+				if err != nil {
+					return nil, fmt.Errorf("step %d (ui_click %q): %w", idx+1, step.Name, err)
+				}
+				if err := deps.Platform.MouseAction(ctx, platform.MouseActionRequest{
+					Action: "click",
+					X:      el.CenterX,
+					Y:      el.CenterY,
+				}); err != nil {
+					return nil, fmt.Errorf("step %d (ui_click %q): %w", idx+1, step.Name, err)
+				}
+			case "type_text", "key_press", "key_combo", "key_down", "key_up":
+				if deps.OnActivity != nil {
+					deps.OnActivity("gui_batch", fmt.Sprintf("Gemini · Step %d/%d (%s)", idx+1, len(in.Actions), kind))
+				}
+				if err := deps.Platform.KeyboardAction(ctx, platform.KeyboardActionRequest{
+					Action: kind,
+					Text:   step.Text,
+					Key:    step.Key,
+					Keys:   step.Keys,
+				}); err != nil {
+					return nil, fmt.Errorf("step %d (%s): %w", idx+1, kind, err)
+				}
+			default:
+				return nil, fmt.Errorf("step %d: unsupported action type %q", idx+1, step.Type)
+			}
+
+			if idx < len(in.Actions)-1 && kind != "sleep" && kind != "wait" {
+				time.Sleep(time.Duration(stepDelay) * time.Millisecond)
+			}
+		}
+
+		summary := map[string]any{
+			"steps_executed": len(in.Actions),
+			"status":         "ok",
+		}
+		var content []mcp.Content
+
+		if in.CaptureAfter {
+			time.Sleep(120 * time.Millisecond)
+			res, err := deps.Platform.CaptureScreen(ctx, platform.ScreenCaptureOptions{
+				DisplayIndex: 0,
+				MaxWidth:     in.MaxWidth,
+				Quality:      75,
+			})
+			if err == nil {
+				state.set(res)
+				content = append(content, &mcp.ImageContent{
+					Data:     res.JPEG,
+					MIMEType: res.MIMEType,
+				})
+				summary["capture"] = res
+			}
+		}
+
+		b, _ := json.Marshal(summary)
+		content = append(content, &mcp.TextContent{Text: string(b)})
+		return &mcp.CallToolResult{Content: content}, nil
+	})
+}
+
 type uiInspectInput struct {
-	WindowHandle uint64 `json:"window_handle,omitempty" jsonschema:"Optional window handle to inspect (default: currently active foreground window)"`
-	MaxDepth     int    `json:"max_depth,omitempty" jsonschema:"Maximum accessibility tree depth (default 4, max 8)"`
-	MaxElements  int    `json:"max_elements,omitempty" jsonschema:"Maximum elements to return (default 120, max 300)"`
+	WindowHandle    uint64 `json:"window_handle,omitempty" jsonschema:"Optional window handle to inspect (default: currently active foreground window)"`
+	InteractiveOnly *bool  `json:"interactive_only,omitempty" jsonschema:"Filter to interactive clickable/editable controls natively in UIA (default true; prevents layout containers from crowding out buttons on Chrome/Electron apps)"`
+	Query           string `json:"query,omitempty" jsonschema:"Optional case-insensitive substring filter on element name or automation_id"`
+	MaxElements     int    `json:"max_elements,omitempty" jsonschema:"Maximum elements to return (default 150, max 400)"`
 }
 
 type uiInspectOutput struct {
@@ -249,14 +420,23 @@ func registerUIInspect(srv *mcp.Server, deps tools.Dependencies) {
 	tools.Register(srv, deps, &mcp.Tool{
 		Name:        "ui_inspect",
 		Title:       "Inspect UI Accessibility Tree",
-		Description: "Inspect the Windows UI Automation accessibility tree of the active or target window, returning interactive UI elements (buttons, inputs, menus, tabs) with their names, roles, and exact physical center_x/center_y coordinates for accurate clicking.",
+		Description: "Fast Windows UI Automation inspection of the active or target window, returning interactive UI controls (buttons, inputs, menus, tabs, links) with their names, roles, and exact physical center_x/center_y coordinates. Use query to filter for specific labels.",
 		Annotations: &mcp.ToolAnnotations{
 			Title:         "Inspect UI Accessibility Tree",
 			ReadOnlyHint:  true,
 			OpenWorldHint: tools.BoolPtr(false),
 		},
 	}, func(ctx context.Context, in uiInspectInput) (uiInspectOutput, error) {
-		elems, title, err := deps.Platform.InspectUI(ctx, in.WindowHandle, in.MaxDepth, in.MaxElements)
+		interOnly := true
+		if in.InteractiveOnly != nil {
+			interOnly = *in.InteractiveOnly
+		}
+		elems, title, err := deps.Platform.InspectUI(ctx, platform.UIInspectOptions{
+			WindowHandle:    in.WindowHandle,
+			MaxElements:     in.MaxElements,
+			InteractiveOnly: interOnly,
+			Query:           in.Query,
+		})
 		if err != nil {
 			return uiInspectOutput{}, err
 		}
@@ -266,4 +446,105 @@ func registerUIInspect(srv *mcp.Server, deps tools.Dependencies) {
 			Elements:    elems,
 		}, nil
 	})
+}
+
+type uiClickInput struct {
+	Name         string `json:"name" jsonschema:"Visible label, name, or automation_id of the UI element to click (case-insensitive)"`
+	ControlType  string `json:"control_type,omitempty" jsonschema:"Optional control type filter (e.g. Button, Edit, MenuItem, TabItem, Hyperlink)"`
+	Action       string `json:"action,omitempty" jsonschema:"Click type: click (default), double_click, or right_click"`
+	WindowHandle uint64 `json:"window_handle,omitempty" jsonschema:"Optional target window handle (default: active foreground window)"`
+}
+
+type uiClickOutput struct {
+	Element platform.UIElement `json:"element"`
+	Action  string             `json:"action"`
+	Status  string             `json:"status"`
+}
+
+func registerUIClick(srv *mcp.Server, deps tools.Dependencies) {
+	tools.Register(srv, deps, &mcp.Tool{
+		Name:        "ui_click",
+		Title:       "Click UI Element by Name",
+		Description: "Find a UI element live by its name or automation_id via Windows UI Automation, smoothly move the mouse to its current center, and click it. Resilient to layout shifts and unexpected popups.",
+		Annotations: &mcp.ToolAnnotations{
+			Title:           "Click UI Element by Name",
+			ReadOnlyHint:    false,
+			DestructiveHint: tools.BoolPtr(true),
+			OpenWorldHint:   tools.BoolPtr(false),
+		},
+	}, func(ctx context.Context, in uiClickInput) (uiClickOutput, error) {
+		if strings.TrimSpace(in.Name) == "" {
+			return uiClickOutput{}, errors.New("name is required")
+		}
+		el, err := findUIElement(ctx, deps.Platform, in.WindowHandle, in.Name, in.ControlType)
+		if err != nil {
+			return uiClickOutput{}, err
+		}
+		act := strings.ToLower(strings.TrimSpace(in.Action))
+		if act == "" {
+			act = "click"
+		}
+		switch act {
+		case "click", "double_click", "right_click":
+		default:
+			return uiClickOutput{}, fmt.Errorf("unsupported ui_click action %q (use click, double_click, or right_click)", in.Action)
+		}
+		if err := deps.Platform.MouseAction(ctx, platform.MouseActionRequest{
+			Action: act,
+			X:      el.CenterX,
+			Y:      el.CenterY,
+		}); err != nil {
+			return uiClickOutput{}, err
+		}
+		return uiClickOutput{Element: el, Action: act, Status: "ok"}, nil
+	})
+}
+
+func findUIElement(ctx context.Context, plat platform.Platform, hwnd uint64, name, controlType string) (platform.UIElement, error) {
+	target := strings.ToLower(strings.TrimSpace(name))
+	if target == "" {
+		return platform.UIElement{}, errors.New("element name is required")
+	}
+	ctype := strings.ToLower(strings.TrimSpace(controlType))
+
+	// First search interactive controls (fast and high signal), then fall back to all controls.
+	for _, interOnly := range []bool{true, false} {
+		elems, _, err := plat.InspectUI(ctx, platform.UIInspectOptions{
+			WindowHandle:    hwnd,
+			MaxElements:     80,
+			InteractiveOnly: interOnly,
+			Query:           name,
+		})
+		if err != nil {
+			return platform.UIElement{}, err
+		}
+		bestScore := -1
+		var best platform.UIElement
+		for _, el := range elems {
+			if ctype != "" && !strings.EqualFold(el.ControlType, ctype) {
+				continue
+			}
+			score := 0
+			nLow := strings.ToLower(strings.TrimSpace(el.Name))
+			aLow := strings.ToLower(strings.TrimSpace(el.AutomationID))
+			if nLow == target || aLow == target {
+				score += 100
+			} else if strings.HasPrefix(nLow, target) || strings.HasPrefix(aLow, target) {
+				score += 50
+			} else {
+				score += 10
+			}
+			if el.Enabled {
+				score += 20
+			}
+			if score > bestScore {
+				bestScore = score
+				best = el
+			}
+		}
+		if bestScore >= 0 {
+			return best, nil
+		}
+	}
+	return platform.UIElement{}, fmt.Errorf("no UI element found matching %q", name)
 }

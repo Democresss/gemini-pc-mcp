@@ -13,7 +13,15 @@ import (
 	"unsafe"
 )
 
-var procSendInput = user32.NewProc("SendInput")
+var (
+	procSendInput    = user32.NewProc("SendInput")
+	procGetCursorPos = user32.NewProc("GetCursorPos")
+)
+
+type cursorPoint struct {
+	X int32
+	Y int32
+}
 
 const (
 	inputMouse    = 0
@@ -72,18 +80,31 @@ type winKeybdInput struct {
 
 // MouseAction executes mouse movement, clicks, drags, or wheel scrolling in physical desktop coordinates.
 func (b *windowsBackend) MouseAction(_ context.Context, req MouseActionRequest) error {
+	moveTo := func(x, y int) error {
+		if b.smoothMouse {
+			return smoothMouseMove(x, y)
+		}
+		return sendMouseMove(x, y)
+	}
+
 	action := strings.ToLower(strings.TrimSpace(req.Action))
 	switch action {
 	case "move":
-		return sendMouseMove(req.X, req.Y)
+		return moveTo(req.X, req.Y)
 	case "click":
-		if err := sendMouseMove(req.X, req.Y); err != nil {
+		if err := moveTo(req.X, req.Y); err != nil {
 			return err
+		}
+		if b.smoothMouse {
+			time.Sleep(20 * time.Millisecond)
 		}
 		return sendMouseClick(mouseEventFLeftDown, mouseEventFLeftUp)
 	case "double_click":
-		if err := sendMouseMove(req.X, req.Y); err != nil {
+		if err := moveTo(req.X, req.Y); err != nil {
 			return err
+		}
+		if b.smoothMouse {
+			time.Sleep(20 * time.Millisecond)
 		}
 		if err := sendMouseClick(mouseEventFLeftDown, mouseEventFLeftUp); err != nil {
 			return err
@@ -91,50 +112,57 @@ func (b *windowsBackend) MouseAction(_ context.Context, req MouseActionRequest) 
 		time.Sleep(45 * time.Millisecond)
 		return sendMouseClick(mouseEventFLeftDown, mouseEventFLeftUp)
 	case "right_click":
-		if err := sendMouseMove(req.X, req.Y); err != nil {
+		if err := moveTo(req.X, req.Y); err != nil {
 			return err
+		}
+		if b.smoothMouse {
+			time.Sleep(20 * time.Millisecond)
 		}
 		return sendMouseClick(mouseEventFRightDown, mouseEventFRightUp)
 	case "middle_click":
-		if err := sendMouseMove(req.X, req.Y); err != nil {
+		if err := moveTo(req.X, req.Y); err != nil {
 			return err
+		}
+		if b.smoothMouse {
+			time.Sleep(20 * time.Millisecond)
 		}
 		return sendMouseClick(mouseEventFMiddleDown, mouseEventFMiddleUp)
 	case "down":
-		if err := sendMouseMove(req.X, req.Y); err != nil {
+		if err := moveTo(req.X, req.Y); err != nil {
 			return err
 		}
 		downFlag, _ := mouseButtonFlags(req.Button)
 		return sendMouseFlags(downFlag, 0)
 	case "up":
-		if err := sendMouseMove(req.X, req.Y); err != nil {
+		if err := moveTo(req.X, req.Y); err != nil {
 			return err
 		}
 		_, upFlag := mouseButtonFlags(req.Button)
 		return sendMouseFlags(upFlag, 0)
 	case "drag":
 		downFlag, upFlag := mouseButtonFlags(req.Button)
-		if err := sendMouseMove(req.X, req.Y); err != nil {
+		if err := moveTo(req.X, req.Y); err != nil {
 			return err
 		}
 		if err := sendMouseFlags(downFlag, 0); err != nil {
 			return err
 		}
-		// Smoothly interpolate drag over 10 steps so apps recognize drag gestures reliably.
-		const steps = 10
+		// Smoothly interpolate drag over 18 eased steps so apps recognize drag gestures reliably.
+		const steps = 18
 		for i := 1; i <= steps; i++ {
-			ix := req.X + (req.EndX-req.X)*i/steps
-			iy := req.Y + (req.EndY-req.Y)*i/steps
+			t := easeInOutCubic(float64(i) / float64(steps))
+			ix := int(math.Round(float64(req.X) + float64(req.EndX-req.X)*t))
+			iy := int(math.Round(float64(req.Y) + float64(req.EndY-req.Y)*t))
 			if err := sendMouseMove(ix, iy); err != nil {
 				_ = sendMouseFlags(upFlag, 0)
 				return err
 			}
-			time.Sleep(15 * time.Millisecond)
+			time.Sleep(12 * time.Millisecond)
 		}
 		return sendMouseFlags(upFlag, 0)
 	case "scroll":
 		if req.X != 0 || req.Y != 0 {
-			if err := sendMouseMove(req.X, req.Y); err != nil {
+			if err := moveTo(req.X, req.Y); err != nil {
 				return err
 			}
 		}
@@ -146,6 +174,42 @@ func (b *windowsBackend) MouseAction(_ context.Context, req MouseActionRequest) 
 	default:
 		return fmt.Errorf("unsupported mouse action %q", req.Action)
 	}
+}
+
+func smoothMouseMove(targetX, targetY int) error {
+	var cur cursorPoint
+	if r, _, _ := procGetCursorPos.Call(uintptr(unsafe.Pointer(&cur))); r == 0 {
+		return sendMouseMove(targetX, targetY)
+	}
+	startX, startY := int(cur.X), int(cur.Y)
+	dist := math.Hypot(float64(targetX-startX), float64(targetY-startY))
+	if dist < 8 {
+		return sendMouseMove(targetX, targetY)
+	}
+	steps := int(math.Round(dist / 90.0))
+	if steps < 8 {
+		steps = 8
+	}
+	if steps > 14 {
+		steps = 14
+	}
+	for i := 1; i <= steps; i++ {
+		t := easeInOutCubic(float64(i) / float64(steps))
+		ix := int(math.Round(float64(startX) + float64(targetX-startX)*t))
+		iy := int(math.Round(float64(startY) + float64(targetY-startY)*t))
+		if err := sendMouseMove(ix, iy); err != nil {
+			return err
+		}
+		time.Sleep(8 * time.Millisecond)
+	}
+	return nil
+}
+
+func easeInOutCubic(t float64) float64 {
+	if t < 0.5 {
+		return 4 * t * t * t
+	}
+	return 1 - math.Pow(-2*t+2, 3)/2
 }
 
 func mouseButtonFlags(button string) (down, up uint32) {
