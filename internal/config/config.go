@@ -1,0 +1,266 @@
+package config
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"gopkg.in/yaml.v3"
+)
+
+const (
+	AppName = "gemini-pc-mcp"
+
+	ProfileFull     = "full"
+	ProfileBalanced = "balanced"
+	ProfileReadOnly = "readonly"
+)
+
+// Config holds all runtime configuration for gemini-pc-mcp.
+type Config struct {
+	Server ServerConfig `yaml:"server"`
+	Tunnel TunnelConfig `yaml:"tunnel"`
+	Auth   AuthConfig   `yaml:"auth"`
+	Policy PolicyConfig `yaml:"policy"`
+}
+
+// ServerConfig configures the local HTTP listener and external base URL.
+type ServerConfig struct {
+	Host      string `yaml:"host"`
+	Port      int    `yaml:"port"`
+	PublicURL string `yaml:"public_url"`
+}
+
+// TunnelConfig configures optional automatic HTTPS tunnel launching.
+type TunnelConfig struct {
+	Provider    string `yaml:"provider"`     // "none", "ngrok", "cloudflared", "tailscale"
+	NgrokDomain string `yaml:"ngrok_domain"` // optional custom/static ngrok domain
+}
+
+// AuthConfig configures the embedded OAuth 2.1 server.
+type AuthConfig struct {
+	Passphrase         string `yaml:"passphrase"`
+	AccessTokenTTL     string `yaml:"access_token_ttl"`
+	RefreshTokenTTL    string `yaml:"refresh_token_ttl"`
+	AllowDCR           bool   `yaml:"allow_dcr"`
+	StaticClientID     string `yaml:"static_client_id"`
+	StaticClientSecret string `yaml:"static_client_secret"`
+}
+
+// PolicyConfig configures safety guardrails, limits, and auditing.
+type PolicyConfig struct {
+	Profile                string   `yaml:"profile"`
+	RateLimitPerMin        int      `yaml:"rate_limit_per_min"`
+	DefaultShellTimeoutSec int      `yaml:"default_shell_timeout_sec"`
+	MaxOutputBytes         int      `yaml:"max_output_bytes"`
+	DisabledTools          []string `yaml:"disabled_tools"`
+	AllowedPaths           []string `yaml:"allowed_paths"`
+	DeniedPaths            []string `yaml:"denied_paths"`
+	AuditLogPath           string   `yaml:"audit_log_path"`
+}
+
+// DataDir returns the default application data directory (e.g. %LOCALAPPDATA%\gemini-pc-mcp).
+func DataDir() (string, error) {
+	if localAppData := os.Getenv("LOCALAPPDATA"); localAppData != "" {
+		return filepath.Join(localAppData, AppName), nil
+	}
+	cfgDir, err := os.UserConfigDir()
+	if err != nil {
+		return "", fmt.Errorf("resolve user config dir: %w", err)
+	}
+	return filepath.Join(cfgDir, AppName), nil
+}
+
+// DefaultConfigPath returns the default config.yaml path.
+func DefaultConfigPath() (string, error) {
+	dir, err := DataDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "config.yaml"), nil
+}
+
+// DefaultConfig returns sensible production defaults with full control enabled.
+func DefaultConfig() *Config {
+	return &Config{
+		Server: ServerConfig{
+			Host: "127.0.0.1",
+			Port: 8765,
+		},
+		Tunnel: TunnelConfig{
+			Provider: "none",
+		},
+		Auth: AuthConfig{
+			AccessTokenTTL:  "15m",
+			RefreshTokenTTL: "720h",
+			AllowDCR:        true,
+		},
+		Policy: PolicyConfig{
+			Profile:                ProfileFull,
+			RateLimitPerMin:        120,
+			DefaultShellTimeoutSec: 60,
+			MaxOutputBytes:         32768,
+		},
+	}
+}
+
+// Load reads configuration from path (if it exists), applies defaults and env overrides, and validates it.
+func Load(path string) (*Config, error) {
+	cfg := DefaultConfig()
+
+	if path == "" {
+		defaultPath, err := DefaultConfigPath()
+		if err == nil {
+			if _, statErr := os.Stat(defaultPath); statErr == nil {
+				path = defaultPath
+			}
+		}
+	}
+
+	if path != "" {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				return nil, fmt.Errorf("read config %q: %w", path, err)
+			}
+		} else {
+			if err := yaml.Unmarshal(data, cfg); err != nil {
+				return nil, fmt.Errorf("parse config %q: %w", path, err)
+			}
+		}
+	}
+
+	cfg.applyEnvOverrides()
+	cfg.applyDefaults()
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+	return cfg, nil
+}
+
+// Save writes cfg as YAML to path, creating parent directories if needed.
+func Save(path string, cfg *Config) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return fmt.Errorf("create config dir: %w", err)
+	}
+	data, err := yaml.Marshal(cfg)
+	if err != nil {
+		return fmt.Errorf("marshal config: %w", err)
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		return fmt.Errorf("write config %q: %w", path, err)
+	}
+	return nil
+}
+
+func (c *Config) applyEnvOverrides() {
+	if v := strings.TrimSpace(os.Getenv("GEMINI_PC_MCP_HOST")); v != "" {
+		c.Server.Host = v
+	}
+	if v := strings.TrimSpace(os.Getenv("GEMINI_PC_MCP_PORT")); v != "" {
+		if p, err := strconv.Atoi(v); err == nil {
+			c.Server.Port = p
+		}
+	}
+	if v := strings.TrimSpace(os.Getenv("GEMINI_PC_MCP_PUBLIC_URL")); v != "" {
+		c.Server.PublicURL = v
+	}
+	if v := strings.TrimSpace(os.Getenv("GEMINI_PC_MCP_TUNNEL")); v != "" {
+		c.Tunnel.Provider = v
+	}
+	if v := strings.TrimSpace(os.Getenv("GEMINI_PC_MCP_PASSPHRASE")); v != "" {
+		c.Auth.Passphrase = v
+	}
+	if v := strings.TrimSpace(os.Getenv("GEMINI_PC_MCP_PROFILE")); v != "" {
+		c.Policy.Profile = v
+	}
+}
+
+func (c *Config) applyDefaults() {
+	if c.Server.Host == "" {
+		c.Server.Host = "127.0.0.1"
+	}
+	if c.Server.Port == 0 {
+		c.Server.Port = 8765
+	}
+	c.Server.PublicURL = strings.TrimRight(strings.TrimSpace(c.Server.PublicURL), "/")
+	if c.Tunnel.Provider == "" {
+		c.Tunnel.Provider = "none"
+	}
+	c.Tunnel.Provider = strings.ToLower(strings.TrimSpace(c.Tunnel.Provider))
+	if c.Auth.AccessTokenTTL == "" {
+		c.Auth.AccessTokenTTL = "15m"
+	}
+	if c.Auth.RefreshTokenTTL == "" {
+		c.Auth.RefreshTokenTTL = "720h"
+	}
+	if c.Policy.Profile == "" {
+		c.Policy.Profile = ProfileFull
+	}
+	c.Policy.Profile = strings.ToLower(strings.TrimSpace(c.Policy.Profile))
+	if c.Policy.DefaultShellTimeoutSec <= 0 {
+		c.Policy.DefaultShellTimeoutSec = 60
+	}
+	if c.Policy.MaxOutputBytes <= 0 {
+		c.Policy.MaxOutputBytes = 32768
+	}
+	if c.Policy.AuditLogPath == "" {
+		if dir, err := DataDir(); err == nil {
+			c.Policy.AuditLogPath = filepath.Join(dir, "audit.jsonl")
+		}
+	}
+}
+
+// Validate checks configuration values for safety and correctness.
+func (c *Config) Validate() error {
+	if c.Server.Port < 1 || c.Server.Port > 65535 {
+		return fmt.Errorf("invalid server.port %d: must be 1-65535", c.Server.Port)
+	}
+	switch c.Tunnel.Provider {
+	case "none", "ngrok", "cloudflared", "tailscale":
+	default:
+		return fmt.Errorf("invalid tunnel.provider %q: must be none, ngrok, cloudflared, or tailscale", c.Tunnel.Provider)
+	}
+	switch c.Policy.Profile {
+	case ProfileFull, ProfileBalanced, ProfileReadOnly:
+	default:
+		return fmt.Errorf("invalid policy.profile %q: must be full, balanced, or readonly", c.Policy.Profile)
+	}
+	if _, err := c.AccessTokenDuration(); err != nil {
+		return fmt.Errorf("invalid auth.access_token_ttl: %w", err)
+	}
+	if _, err := c.RefreshTokenDuration(); err != nil {
+		return fmt.Errorf("invalid auth.refresh_token_ttl: %w", err)
+	}
+	if c.Policy.RateLimitPerMin < 0 {
+		return fmt.Errorf("invalid policy.rate_limit_per_min %d: must be >= 0", c.Policy.RateLimitPerMin)
+	}
+	return nil
+}
+
+// AccessTokenDuration parses auth.access_token_ttl.
+func (c *Config) AccessTokenDuration() (time.Duration, error) {
+	d, err := time.ParseDuration(c.Auth.AccessTokenTTL)
+	if err != nil || d <= 0 {
+		return 0, fmt.Errorf("must be a positive duration (got %q)", c.Auth.AccessTokenTTL)
+	}
+	return d, nil
+}
+
+// RefreshTokenDuration parses auth.refresh_token_ttl.
+func (c *Config) RefreshTokenDuration() (time.Duration, error) {
+	d, err := time.ParseDuration(c.Auth.RefreshTokenTTL)
+	if err != nil || d <= 0 {
+		return 0, fmt.Errorf("must be a positive duration (got %q)", c.Auth.RefreshTokenTTL)
+	}
+	return d, nil
+}
+
+// ListenAddr returns host:port.
+func (c *Config) ListenAddr() string {
+	return fmt.Sprintf("%s:%d", c.Server.Host, c.Server.Port)
+}

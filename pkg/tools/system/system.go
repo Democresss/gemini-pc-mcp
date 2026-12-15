@@ -1,0 +1,207 @@
+package system
+
+import (
+	"context"
+	"encoding/json"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/Waddah0-0/gemini-pc-mcp/internal/platform"
+	"github.com/Waddah0-0/gemini-pc-mcp/pkg/tools"
+)
+
+// Register adds system information, clipboard, notification, media control tools, and read-only MCP resources.
+func Register(srv *mcp.Server, deps tools.Dependencies) {
+	registerSystemInfo(srv, deps)
+	registerClipboardGet(srv, deps)
+	registerClipboardSet(srv, deps)
+	registerNotify(srv, deps)
+	registerMediaControl(srv, deps)
+	registerResources(srv, deps)
+}
+
+type emptyInput struct{}
+
+type systemInfoOutput struct {
+	Info          *platform.SystemInfo `json:"system"`
+	PolicyProfile string               `json:"policy_profile"`
+}
+
+func registerSystemInfo(srv *mcp.Server, deps tools.Dependencies) {
+	tools.Register(srv, deps, &mcp.Tool{
+		Name:        "system_info",
+		Title:       "Get System Info",
+		Description: "Return host machine details including OS, CPU, memory, fixed disks, uptime, local IP addresses, and active policy profile.",
+		Annotations: &mcp.ToolAnnotations{
+			Title:         "Get System Info",
+			ReadOnlyHint:  true,
+			OpenWorldHint: tools.BoolPtr(false),
+		},
+	}, func(ctx context.Context, _ emptyInput) (systemInfoOutput, error) {
+		info, err := deps.Platform.SystemInfo(ctx)
+		if err != nil {
+			return systemInfoOutput{}, err
+		}
+		return systemInfoOutput{
+			Info:          info,
+			PolicyProfile: deps.Policy.Profile(),
+		}, nil
+	})
+}
+
+type clipboardGetOutput struct {
+	Text string `json:"text"`
+}
+
+func registerClipboardGet(srv *mcp.Server, deps tools.Dependencies) {
+	tools.Register(srv, deps, &mcp.Tool{
+		Name:        "clipboard_get",
+		Title:       "Read Clipboard",
+		Description: "Read the current text contents of the host computer's clipboard.",
+		Annotations: &mcp.ToolAnnotations{
+			Title:         "Read Clipboard",
+			ReadOnlyHint:  true,
+			OpenWorldHint: tools.BoolPtr(false),
+		},
+	}, func(ctx context.Context, _ emptyInput) (clipboardGetOutput, error) {
+		text, err := deps.Platform.ClipboardGet(ctx)
+		if err != nil {
+			return clipboardGetOutput{}, err
+		}
+		return clipboardGetOutput{Text: text}, nil
+	})
+}
+
+type clipboardSetInput struct {
+	Text string `json:"text" jsonschema:"Text content to copy into the host clipboard"`
+}
+
+type clipboardSetOutput struct {
+	Length int    `json:"length"`
+	Status string `json:"status"`
+}
+
+func registerClipboardSet(srv *mcp.Server, deps tools.Dependencies) {
+	tools.Register(srv, deps, &mcp.Tool{
+		Name:        "clipboard_set",
+		Title:       "Write Clipboard",
+		Description: "Write text into the host computer's clipboard.",
+		Annotations: &mcp.ToolAnnotations{
+			Title:           "Write Clipboard",
+			ReadOnlyHint:    false,
+			DestructiveHint: tools.BoolPtr(false),
+			IdempotentHint:  true,
+			OpenWorldHint:   tools.BoolPtr(false),
+		},
+	}, func(ctx context.Context, in clipboardSetInput) (clipboardSetOutput, error) {
+		if err := deps.Platform.ClipboardSet(ctx, in.Text); err != nil {
+			return clipboardSetOutput{}, err
+		}
+		return clipboardSetOutput{Length: len(in.Text), Status: "copied"}, nil
+	})
+}
+
+type notifyInput struct {
+	Title   string `json:"title,omitempty" jsonschema:"Notification title (default: PC Control)"`
+	Message string `json:"message" jsonschema:"Notification body text to display on the host desktop"`
+}
+
+type notifyOutput struct {
+	Status string `json:"status"`
+}
+
+func registerNotify(srv *mcp.Server, deps tools.Dependencies) {
+	tools.Register(srv, deps, &mcp.Tool{
+		Name:        "notify",
+		Title:       "Send Desktop Notification",
+		Description: "Display a native Windows toast notification on the host computer.",
+		Annotations: &mcp.ToolAnnotations{
+			Title:           "Send Desktop Notification",
+			ReadOnlyHint:    false,
+			DestructiveHint: tools.BoolPtr(false),
+			OpenWorldHint:   tools.BoolPtr(false),
+		},
+	}, func(ctx context.Context, in notifyInput) (notifyOutput, error) {
+		if err := deps.Platform.Notify(ctx, in.Title, in.Message); err != nil {
+			return notifyOutput{}, err
+		}
+		return notifyOutput{Status: "sent"}, nil
+	})
+}
+
+type mediaControlInput struct {
+	Action string `json:"action" jsonschema:"Action: play_pause, next, prev, stop, mute, volume_up, or volume_down"`
+	Steps  int    `json:"steps,omitempty" jsonschema:"Number of volume steps for volume_up/volume_down (default 1, max 50)"`
+}
+
+type mediaControlOutput struct {
+	Action string `json:"action"`
+	Status string `json:"status"`
+}
+
+func registerMediaControl(srv *mcp.Server, deps tools.Dependencies) {
+	tools.Register(srv, deps, &mcp.Tool{
+		Name:        "media_control",
+		Title:       "Control Volume & Media",
+		Description: "Control host audio volume (mute, volume_up, volume_down) and media playback (play_pause, next, prev, stop).",
+		Annotations: &mcp.ToolAnnotations{
+			Title:           "Control Volume & Media",
+			ReadOnlyHint:    false,
+			DestructiveHint: tools.BoolPtr(false),
+			OpenWorldHint:   tools.BoolPtr(false),
+		},
+	}, func(ctx context.Context, in mediaControlInput) (mediaControlOutput, error) {
+		if err := deps.Platform.MediaControl(ctx, in.Action, in.Steps); err != nil {
+			return mediaControlOutput{}, err
+		}
+		return mediaControlOutput{Action: in.Action, Status: "ok"}, nil
+	})
+}
+
+func registerResources(srv *mcp.Server, deps tools.Dependencies) {
+	srv.AddResource(&mcp.Resource{
+		URI:         "host://system/summary",
+		Name:        "system-summary",
+		Title:       "Host System Summary",
+		Description: "Live JSON snapshot of host OS, memory, disks, and network.",
+		MIMEType:    "application/json",
+	}, func(ctx context.Context, req *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
+		if err := deps.Policy.CheckTool("resource:system_summary", true); err != nil {
+			return nil, err
+		}
+		info, err := deps.Platform.SystemInfo(ctx)
+		if err != nil {
+			return nil, err
+		}
+		b, err := json.MarshalIndent(info, "", "  ")
+		if err != nil {
+			return nil, err
+		}
+		return &mcp.ReadResourceResult{
+			Contents: []*mcp.ResourceContents{
+				{URI: req.Params.URI, MIMEType: "application/json", Text: string(b)},
+			},
+		}, nil
+	})
+
+	srv.AddResource(&mcp.Resource{
+		URI:         "host://clipboard/text",
+		Name:        "clipboard-text",
+		Title:       "Host Clipboard Text",
+		Description: "Current text stored in the host computer's clipboard.",
+		MIMEType:    "text/plain",
+	}, func(ctx context.Context, req *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
+		if err := deps.Policy.CheckTool("resource:clipboard", true); err != nil {
+			return nil, err
+		}
+		text, err := deps.Platform.ClipboardGet(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return &mcp.ReadResourceResult{
+			Contents: []*mcp.ResourceContents{
+				{URI: req.Params.URI, MIMEType: "text/plain", Text: text},
+			},
+		}, nil
+	})
+}

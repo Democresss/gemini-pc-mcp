@@ -1,0 +1,27 @@
+# Binaries & build outputs
+/bin/
+/dist/
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+
+# Go test & coverage
+*.test
+*.out
+coverage.html
+
+# Local secrets & user config
+config.yaml
+config.local.yaml
+.env
+*.jsonl
+state.json
+tokens.dat
+
+# IDE & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
