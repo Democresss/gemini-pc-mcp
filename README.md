@@ -18,9 +18,7 @@ Control your Windows PC from the Gemini web or mobile app, or from any local MCP
 
 Ask Gemini from your browser or phone to open apps, look at your screen, click buttons, type text, read or edit local files, run PowerShell commands, or check what is slowing down your laptop.
 
-<p align="center">
-  <img src="docs/assets/demo-gemini.png" width="760" alt="Gemini controlling Calculator, Chrome, and Notepad on Windows via gemini-pc-mcp" />
-</p>
+https://github.com/user-attachments/assets/87447992-0320-424f-8d01-abf7d97dbeda
 
 ## What you can use it for
 
@@ -32,6 +30,10 @@ Ask Gemini from your browser or phone to open apps, look at your screen, click b
 ## Example prompts
 
 Works best in **Gemini Task mode** for long, multi-step computer-use workflows (Task mode gives Gemini a larger step budget and better planning across multiple apps).
+
+<p align="center">
+  <img src="docs/assets/demo-gemini.png" width="760" alt="Gemini controlling Calculator, Chrome, and Notepad on Windows via gemini-pc-mcp" />
+</p>
 
 Once paired as `@PC Control` in Gemini, just describe the end goal:
 
