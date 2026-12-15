@@ -10,13 +10,14 @@ import (
 	"github.com/Waddah0-0/gemini-pc-mcp/pkg/tools"
 )
 
-// Register adds system information, clipboard, notification, media control tools, and read-only MCP resources.
+// Register adds system information, clipboard, notification, media, power tools, and read-only MCP resources.
 func Register(srv *mcp.Server, deps tools.Dependencies) {
 	registerSystemInfo(srv, deps)
 	registerClipboardGet(srv, deps)
 	registerClipboardSet(srv, deps)
 	registerNotify(srv, deps)
 	registerMediaControl(srv, deps)
+	registerSystemPower(srv, deps)
 	registerResources(srv, deps)
 }
 
@@ -155,6 +156,35 @@ func registerMediaControl(srv *mcp.Server, deps tools.Dependencies) {
 			return mediaControlOutput{}, err
 		}
 		return mediaControlOutput{Action: in.Action, Status: "ok"}, nil
+	})
+}
+
+type systemPowerInput struct {
+	Action     string `json:"action" jsonschema:"Action: lock (lock Windows screen), sleep (put PC to sleep), or brightness (set laptop display brightness)"`
+	Brightness int    `json:"brightness,omitempty" jsonschema:"Display brightness percentage 0-100 (required when action=brightness)"`
+}
+
+type systemPowerOutput struct {
+	Action string `json:"action"`
+	Status string `json:"status"`
+}
+
+func registerSystemPower(srv *mcp.Server, deps tools.Dependencies) {
+	tools.Register(srv, deps, &mcp.Tool{
+		Name:        "system_power",
+		Title:       "Control PC Power & Brightness",
+		Description: "Lock the Windows screen, put the PC to sleep, or set laptop display brightness (0-100%).",
+		Annotations: &mcp.ToolAnnotations{
+			Title:           "Control PC Power & Brightness",
+			ReadOnlyHint:    false,
+			DestructiveHint: tools.BoolPtr(true),
+			OpenWorldHint:   tools.BoolPtr(false),
+		},
+	}, func(ctx context.Context, in systemPowerInput) (systemPowerOutput, error) {
+		if err := deps.Platform.PowerAction(ctx, in.Action, in.Brightness); err != nil {
+			return systemPowerOutput{}, err
+		}
+		return systemPowerOutput{Action: in.Action, Status: "ok"}, nil
 	})
 }
 

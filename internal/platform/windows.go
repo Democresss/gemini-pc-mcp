@@ -92,6 +92,13 @@ func (b *windowsBackend) SetSmoothMouse(enabled bool) {
 	b.smoothMouse = enabled
 }
 
+func (b *windowsBackend) Close() error {
+	globalUIA.mu.Lock()
+	defer globalUIA.mu.Unlock()
+	globalUIA.resetLocked()
+	return nil
+}
+
 // InitDPI enables Per-Monitor DPI Awareness v2 so screenshots and mouse coordinates stay 1:1.
 func (b *windowsBackend) InitDPI() error {
 	if err := procSetProcessDpiAwarenessContext.Find(); err != nil {

@@ -17,6 +17,7 @@ type Dependencies struct {
 	Policy     *policy.Engine
 	Platform   platform.Platform
 	Transport  string // "http" or "stdio"
+	PublicURL  string // optional external HTTPS base URL (used for icon URLs)
 	OnActivity func(toolName, label string)
 }
 

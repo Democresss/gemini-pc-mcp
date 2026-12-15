@@ -238,20 +238,20 @@ func registerKeyboardAction(srv *mcp.Server, deps tools.Dependencies) {
 }
 
 type batchStep struct {
-	Type         string   `json:"type" jsonschema:"Step type: move, click, double_click, right_click, drag, scroll, ui_click, type_text, key_press, key_combo, or sleep"`
+	Type         string   `json:"type" jsonschema:"Step type: move, click, double_click, right_click, drag, scroll, ui_click, ui_wait, type_text, key_press, key_combo, or sleep"`
 	X            int      `json:"x,omitempty" jsonschema:"X coordinate (for mouse steps)"`
 	Y            int      `json:"y,omitempty" jsonschema:"Y coordinate (for mouse steps)"`
 	EndX         int      `json:"end_x,omitempty" jsonschema:"End X coordinate (for drag)"`
 	EndY         int      `json:"end_y,omitempty" jsonschema:"End Y coordinate (for drag)"`
 	Delta        int      `json:"delta,omitempty" jsonschema:"Scroll wheel delta (for scroll)"`
 	CoordSpace   string   `json:"coord_space,omitempty" jsonschema:"physical (default) or screenshot"`
-	Name         string   `json:"name,omitempty" jsonschema:"Element name or automation_id to find and click live (for ui_click)"`
-	ControlType  string   `json:"control_type,omitempty" jsonschema:"Optional UIA control type filter for ui_click (e.g. Button, Edit, MenuItem, TabItem)"`
-	WindowHandle uint64   `json:"window_handle,omitempty" jsonschema:"Optional target window handle for ui_click"`
+	Name         string   `json:"name,omitempty" jsonschema:"Element name or automation_id to find (for ui_click and ui_wait)"`
+	ControlType  string   `json:"control_type,omitempty" jsonschema:"Optional UIA control type filter for ui_click/ui_wait (e.g. Button, Edit, MenuItem, TabItem)"`
+	WindowHandle uint64   `json:"window_handle,omitempty" jsonschema:"Optional target window handle for ui_click/ui_wait"`
 	Text         string   `json:"text,omitempty" jsonschema:"Text to type (for type_text)"`
 	Key          string   `json:"key,omitempty" jsonschema:"Key name (for key_press)"`
 	Keys         []string `json:"keys,omitempty" jsonschema:"Key combination (for key_combo)"`
-	Ms           int      `json:"ms,omitempty" jsonschema:"Milliseconds to wait (for sleep, max 10000)"`
+	Ms           int      `json:"ms,omitempty" jsonschema:"Milliseconds to wait (for sleep max 10000; for ui_wait timeout default 5000 max 15000)"`
 }
 
 type guiBatchInput struct {
@@ -352,6 +352,33 @@ func registerGUIBatch(srv *mcp.Server, deps tools.Dependencies, state *captureSt
 					Y:      el.CenterY,
 				}); err != nil {
 					return nil, fmt.Errorf("step %d (ui_click %q): %w", idx+1, step.Name, err)
+				}
+			case "ui_wait":
+				if deps.OnActivity != nil {
+					deps.OnActivity("gui_batch", fmt.Sprintf("Gemini · Step %d/%d (waiting %s)", idx+1, len(in.Actions), step.Name))
+				}
+				timeoutMs := step.Ms
+				if timeoutMs <= 0 {
+					timeoutMs = 5000
+				}
+				if timeoutMs > 15000 {
+					timeoutMs = 15000
+				}
+				deadline := time.Now().Add(time.Duration(timeoutMs) * time.Millisecond)
+				var found bool
+				for time.Now().Before(deadline) {
+					if _, err := findUIElement(ctx, deps.Platform, step.WindowHandle, step.Name, step.ControlType); err == nil {
+						found = true
+						break
+					}
+					select {
+					case <-time.After(150 * time.Millisecond):
+					case <-ctx.Done():
+						return nil, ctx.Err()
+					}
+				}
+				if !found {
+					return nil, fmt.Errorf("step %d (ui_wait %q): timed out after %dms waiting for element", idx+1, step.Name, timeoutMs)
 				}
 			case "type_text", "key_press", "key_combo", "key_down", "key_up":
 				if deps.OnActivity != nil {

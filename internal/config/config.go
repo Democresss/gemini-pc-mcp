@@ -29,14 +29,23 @@ type Config struct {
 	UI     UIConfig     `yaml:"ui"`
 }
 
-// UIConfig configures the visual screen-edge overlay and smooth mouse animation.
+// UIConfig configures the visual screen-edge overlay, system tray, and smooth mouse animation.
 type UIConfig struct {
 	OverlayEnabled  *bool  `yaml:"overlay_enabled"`
 	OverlayMode     string `yaml:"overlay_mode"` // "gui" (default) or "all"
 	SmoothMouse     *bool  `yaml:"smooth_mouse"`
+	TrayEnabled     *bool  `yaml:"tray_enabled"`
 	BorderColor     string `yaml:"border_color"`
 	BorderThickness int    `yaml:"border_thickness"`
 	IdleHideSec     int    `yaml:"idle_hide_sec"`
+}
+
+// TrayActive returns whether the Windows system tray icon is enabled (defaults false unless --tray or config).
+func (u UIConfig) TrayActive() bool {
+	if u.TrayEnabled == nil {
+		return false
+	}
+	return *u.TrayEnabled
 }
 
 // OverlayActive returns whether the visual screen-edge overlay is enabled (defaults true).

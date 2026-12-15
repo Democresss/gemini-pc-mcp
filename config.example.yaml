@@ -54,6 +54,8 @@ ui:
   overlay_mode: "gui"
   # Smoothly animate mouse movement instead of teleporting the cursor
   smooth_mouse: true
+  # Show a Windows system tray icon in the taskbar (or pass --tray)
+  tray_enabled: false
   # Hex color for the glowing screen border (default Gemini blue)
   border_color: "#4285F4"
   # Glow edge thickness in pixels (4 to 32)

@@ -10,10 +10,43 @@ import (
 	"fmt"
 	"io"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf16"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
+
+var (
+	powrprof             = windows.NewLazySystemDLL("powrprof.dll")
+	procSHFileOperationW = shell32.NewProc("SHFileOperationW")
+	procLockWorkStation  = user32.NewProc("LockWorkStation")
+	procSetSuspendState  = powrprof.NewProc("SetSuspendState")
+)
+
+const (
+	foDelete          = 0x0003
+	fofSilent         = 0x0004
+	fofNoConfirmation = 0x0010
+	fofAllowUndo      = 0x0040
+	fofNoErrorUI      = 0x0400
+)
+
+type shFileOpStructW struct {
+	Hwnd                 uintptr
+	Func                 uint32
+	_                    uint32
+	From                 *uint16
+	To                   *uint16
+	Flags                uint16
+	_                    uint16
+	AnyOperationsAborted int32
+	NameMappings         uintptr
+	ProgressTitle        *uint16
+}
 
 // uiaWorker keeps a single warm PowerShell + UIAutomationClient process alive so
 // InspectUI avoids the ~1.2s CLR cold-start and uses CacheRequest + FindAll for ~50ms queries.
@@ -382,4 +415,59 @@ func (b *windowsBackend) MediaControl(_ context.Context, action string, steps in
 		}
 	}
 	return nil
+}
+
+// RecyclePath moves a file or folder safely into the Windows Recycle Bin via SHFileOperationW.
+func (b *windowsBackend) RecyclePath(_ context.Context, path string) error {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return err
+	}
+	// SHFileOperationW requires a double-null-terminated UTF-16 string.
+	encoded := append(utf16.Encode([]rune(abs)), 0, 0)
+	op := shFileOpStructW{
+		Func:  foDelete,
+		From:  &encoded[0],
+		Flags: fofAllowUndo | fofNoConfirmation | fofNoErrorUI | fofSilent,
+	}
+	r, _, _ := procSHFileOperationW.Call(uintptr(unsafe.Pointer(&op)))
+	if r != 0 {
+		return fmt.Errorf("SHFileOperationW recycle failed (code %d)", r)
+	}
+	if op.AnyOperationsAborted != 0 {
+		return errors.New("recycle operation was aborted")
+	}
+	return nil
+}
+
+// PowerAction locks the workstation, puts the PC to sleep, or adjusts laptop display brightness.
+func (b *windowsBackend) PowerAction(ctx context.Context, action string, brightness int) error {
+	switch strings.ToLower(strings.TrimSpace(action)) {
+	case "lock":
+		r, _, err := procLockWorkStation.Call()
+		if r == 0 {
+			return fmt.Errorf("LockWorkStation failed: %w", err)
+		}
+		return nil
+	case "sleep":
+		r, _, err := procSetSuspendState.Call(0, 0, 0)
+		if r == 0 {
+			return fmt.Errorf("SetSuspendState(sleep) failed: %w", err)
+		}
+		return nil
+	case "brightness":
+		if brightness < 0 || brightness > 100 {
+			return errors.New("brightness must be between 0 and 100")
+		}
+		script := fmt.Sprintf(`(Get-WmiObject -Namespace root/WMI -Class WmiMonitorBrightnessMethods).WmiSetBrightness(1, %d)`, brightness)
+		execCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(execCtx, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			return fmt.Errorf("set brightness failed (supported on laptop internal displays): %w (%s)", err, strings.TrimSpace(string(out)))
+		}
+		return nil
+	default:
+		return fmt.Errorf("unsupported power action %q (use lock, sleep, or brightness)", action)
+	}
 }

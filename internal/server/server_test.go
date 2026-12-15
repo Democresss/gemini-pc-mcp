@@ -1,10 +1,14 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"image"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -180,6 +184,24 @@ func TestMCPToolsAndLoopbackIsolation(t *testing.T) {
 	raw, _ := json.Marshal(readRes.StructuredContent)
 	if !strings.Contains(string(raw), "hello gemini") {
 		t.Fatalf("expected edited content, got %s", string(raw))
+	}
+
+	// Test fs_read returning native ImageContent for PNG files.
+	tmpImg := filepath.Join(t.TempDir(), "dot.png")
+	var pngBuf bytes.Buffer
+	_ = png.Encode(&pngBuf, image.NewRGBA(image.Rect(0, 0, 4, 4)))
+	if err := os.WriteFile(tmpImg, pngBuf.Bytes(), 0o644); err != nil {
+		t.Fatalf("write test png: %v", err)
+	}
+	imgRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "fs_read",
+		Arguments: map[string]any{"path": tmpImg},
+	})
+	if err != nil || imgRes.IsError {
+		t.Fatalf("fs_read image failed: err=%v res=%+v", err, imgRes)
+	}
+	if len(imgRes.Content) < 2 {
+		t.Fatalf("expected ImageContent + TextContent from fs_read(png), got %d items", len(imgRes.Content))
 	}
 
 	// Test shell_exec.

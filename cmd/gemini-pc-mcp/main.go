@@ -22,6 +22,7 @@ import (
 	"github.com/Waddah0-0/gemini-pc-mcp/internal/platform"
 	"github.com/Waddah0-0/gemini-pc-mcp/internal/policy"
 	"github.com/Waddah0-0/gemini-pc-mcp/internal/server"
+	"github.com/Waddah0-0/gemini-pc-mcp/internal/tray"
 	"github.com/Waddah0-0/gemini-pc-mcp/internal/tunnel"
 	"github.com/Waddah0-0/gemini-pc-mcp/pkg/tools"
 )
@@ -94,6 +95,7 @@ func cmdStart(args []string) error {
 	passphrase := fs.String("passphrase", "", "Optional consent passphrase (overrides random Pairing PIN)")
 	noOverlay := fs.Bool("no-overlay", false, "Disable the glowing screen-edge overlay while Gemini controls your PC")
 	noSmoothMouse := fs.Bool("no-smooth-mouse", false, "Disable smooth eased mouse animation (teleport cursor instantly)")
+	enableTray := fs.Bool("tray", false, "Show a Windows system tray icon with Pause/Dashboard/Copy/Quit controls")
 	_ = fs.Parse(args)
 
 	cfg, err := config.Load(*cfgPath)
@@ -129,11 +131,16 @@ func cmdStart(args []string) error {
 		f := false
 		cfg.UI.SmoothMouse = &f
 	}
+	if *enableTray {
+		t := true
+		cfg.UI.TrayEnabled = &t
+	}
 	if err := cfg.Validate(); err != nil {
 		return err
 	}
 
 	plat := platform.New()
+	defer plat.Close()
 	_ = plat.InitDPI()
 	plat.SetSmoothMouse(cfg.UI.SmoothMouseActive())
 
@@ -159,6 +166,7 @@ func cmdStart(args []string) error {
 		Policy:    pol,
 		Platform:  plat,
 		Transport: mode,
+		PublicURL: cfg.Server.PublicURL,
 		OnActivity: func(toolName, label string) {
 			if cfg.UI.OverlayMode == "all" || tools.IsGUITool(toolName) {
 				ov.Pulse(label)
@@ -228,6 +236,38 @@ func cmdStart(args []string) error {
 	}
 
 	printBanner(cfg, ln.Addr().String(), authSrv)
+
+	if cfg.UI.TrayActive() {
+		dashURL := fmt.Sprintf("http://%s/ui", ln.Addr().String())
+		trayIcon := tray.New(tray.Callbacks{
+			IsPaused: pol.Paused,
+			TogglePause: func() bool {
+				next := !pol.Paused()
+				pol.SetPaused(next)
+				return next
+			},
+			OpenDashboard: func() {
+				_ = plat.LaunchApp(context.Background(), dashURL, "", "")
+			},
+			CopyMCPURL: func() {
+				u := authSrv.PublicURL()
+				if u != "" {
+					u += "/mcp"
+				} else {
+					u = fmt.Sprintf("http://%s/mcp", ln.Addr().String())
+				}
+				_ = plat.ClipboardSet(context.Background(), u)
+			},
+			CopyPIN: func() {
+				pin, isPass := authSrv.PairingSecret()
+				if !isPass && pin != "" {
+					_ = plat.ClipboardSet(context.Background(), pin)
+				}
+			},
+			Quit: stop,
+		})
+		defer trayIcon.Close()
+	}
 
 	select {
 	case <-ctx.Done():
