@@ -18,8 +18,8 @@ flowchart LR
     Tunnel -- "127.0.0.1:8765" --> Auth["Embedded OAuth 2.1 + Host Allowlist"]
     Local["Local Clients (Gemini CLI / Claude / Cursor)"] -- "Stdio JSON-RPC" --> MCP
     Auth --> Policy["Policy Engine (Kill-Switch / Profiles / Audit Log)"]
-    Policy --> MCP["MCP Core (25 Tools + 3 Resources)"]
-    MCP --> Win32["Windows Backend (Win32 / GDI / SendInput / UIA)"]
+    Policy --> MCP["MCP Core (27 Tools + 3 Resources)"]
+    MCP --> Win32["Windows Backend (Win32 / GDI / SendInput / UIA / Overlay)"]
     UI["Local Control UI (127.0.0.1:8765/ui)"] -. "Pause / Revoke / Live Log" .-> Policy
 ```
 
@@ -101,14 +101,21 @@ Every tool carries MCP `ToolAnnotations` (`readOnlyHint`, `destructiveHint`, `id
 | Files | `fs_read`, `fs_write`, `fs_edit` | Line-numbered range reads or base64 reads, atomic writes, and exact search-and-replace edits |
 | Files | `fs_list`, `fs_search`, `fs_manage` | Directory listing with depth limit, glob + regex search, and `mkdir` / `copy` / `move` / `delete` |
 | Vision | `screen_info`, `screen_capture` | Monitor bounds with per-monitor DPI scale, plus GDI/`PrintWindow` JPEG screenshots returned as MCP `ImageContent` with coordinate mapping metadata |
-| Input | `mouse_action` | Move, click, double-click, right-click, drag, and scroll via virtual-desktop `SendInput` (`physical` or `screenshot` coordinate spaces) |
+| Input | `mouse_action` | Move, click, double-click, right-click, drag, and scroll via smooth eased virtual-desktop `SendInput` (`physical` or `screenshot` coordinate spaces) |
 | Input | `keyboard_action` | Unicode `SendInput` typing (handles non-Latin text and symbols cleanly), single keys, and multi-key combos (`["ctrl", "c"]`, `["win", "r"]`) |
-| UI tree | `ui_inspect` | Windows UI Automation snapshot of the active or target window with element names, roles, and physical `center_x`/`center_y` coordinates |
+| Input | `gui_batch` | Chain up to 50 mouse, `ui_click`, keyboard, and wait steps in a single roundtrip, with optional `capture_after: true` screenshot |
+| UI tree | `ui_inspect`, `ui_click` | Warm persistent Windows UI Automation worker with native interactive filtering and `query` search, plus live semantic `ui_click` by element name |
 | Windows | `window_list`, `window_manage`, `app_launch` | List visible windows (filtering out cloaked UWP windows), focus/minimize/maximize/move/close, and launch apps, files, or URLs |
 | System | `system_info`, `clipboard_get`, `clipboard_set` | CPU, RAM, fixed disks, uptime, local IPs, and Unicode clipboard read/write |
 | Desktop | `notify`, `media_control` | Native Windows toast notifications, system volume, mute, and media transport keys |
 
 Read-only MCP resources exposed alongside the tools: `host://system/summary`, `host://windows/open`, and `host://clipboard/text`.
+
+## Screen overlay and smooth mouse
+
+During active GUI computer-use calls (`screen_capture`, `mouse_action`, `keyboard_action`, `gui_batch`, `ui_inspect`, `ui_click`, `window_manage`, `app_launch`), `gemini-pc-mcp` displays a click-through glowing border around the screen edges and a small floating status pill at the top center showing the current step. Background tools (`fs_*`, `shell_*`, `system_info`, `process_*`, `clipboard_*`) stay invisible by default (`ui.overlay_mode: "gui"`), and you can switch to `"all"` in `config.yaml` if you want the border to light up on every call.
+
+Both overlay windows use `WDA_EXCLUDEFROMCAPTURE`, so you see them on your monitor while `screen_capture` does not. Mouse moves glide smoothly along a cubic ease-in-out curve so you can watch the cursor move. Pass `--no-overlay` or `--no-smooth-mouse` (or edit the `ui` section in `config.yaml`) to turn either off.
 
 ## Configuration and safety
 
@@ -137,7 +144,7 @@ Read [docs/security.md](docs/security.md) and [SECURITY.md](SECURITY.md) before 
 
 | Command | Description |
 |---|---|
-| `gemini-pc-mcp start` | Run the server (`--transport http\|stdio`, `--tunnel tailscale\|ngrok\|cloudflared\|none`, `--public-url`, `--port`, `--profile`, `--passphrase`, `--config`) |
+| `gemini-pc-mcp start` | Run the server (`--transport http\|stdio`, `--tunnel tailscale\|ngrok\|cloudflared\|none`, `--public-url`, `--port`, `--profile`, `--passphrase`, `--no-overlay`, `--no-smooth-mouse`, `--config`) |
 | `gemini-pc-mcp init` | Write a default `config.yaml` |
 | `gemini-pc-mcp doctor` | Check DPI awareness, host info, clipboard, shells, tunnel binaries, config, and OAuth store |
 | `gemini-pc-mcp revoke` | Revoke all OAuth tokens and dynamically registered clients |
