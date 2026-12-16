@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -224,5 +225,427 @@ func TestMCPToolsAndLoopbackIsolation(t *testing.T) {
 	})
 	if err != nil || sysRes.IsError {
 		t.Fatalf("system_info failed: err=%v res=%+v", err, sysRes)
+	}
+}
+
+func newTestSession(t *testing.T, mutate func(*config.Config)) *mcp.ClientSession {
+	t.Helper()
+	cfg := config.DefaultConfig()
+	cfg.Policy.AuditLogPath = ""
+	if mutate != nil {
+		mutate(cfg)
+	}
+	pol, err := policy.New(cfg.Policy)
+	if err != nil {
+		t.Fatalf("policy.New: %v", err)
+	}
+	t.Cleanup(func() { _ = pol.Close() })
+
+	mcpSrv := NewMCPServer(tools.Dependencies{
+		Policy:    pol,
+		Platform:  platform.New(),
+		Transport: "http",
+	})
+	ctx := context.Background()
+	ct, st := mcp.NewInMemoryTransports()
+	if _, err := mcpSrv.Connect(ctx, st, nil); err != nil {
+		t.Fatalf("server connect: %v", err)
+	}
+	client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "1.0.0"}, nil)
+	session, err := client.Connect(ctx, ct, nil)
+	if err != nil {
+		t.Fatalf("client connect: %v", err)
+	}
+	t.Cleanup(func() { _ = session.Close() })
+	return session
+}
+
+func TestBatchToolAndCompactList(t *testing.T) {
+	ctx := context.Background()
+	session := newTestSession(t, nil)
+
+	listRes, err := session.ListTools(ctx, nil)
+	if err != nil {
+		t.Fatalf("ListTools: %v", err)
+	}
+	for _, tl := range listRes.Tools {
+		if tl.OutputSchema != nil {
+			t.Fatalf("tool %s still advertises outputSchema", tl.Name)
+		}
+		if tl.Annotations != nil && tl.Annotations.Title != "" {
+			t.Fatalf("tool %s still duplicates annotations.title", tl.Name)
+		}
+	}
+
+	tmpFile := filepath.Join(t.TempDir(), "batch.txt")
+	res, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "batch",
+		Arguments: map[string]any{
+			"calls": []map[string]any{
+				{"tool": "fs_write", "args": map[string]any{"path": tmpFile, "content": "batched-content"}},
+				{"tool": "fs_read", "args": map[string]any{"path": tmpFile}},
+				{"tool": "does_not_exist", "args": map[string]any{}},
+			},
+		},
+	})
+	if err != nil || res.IsError {
+		t.Fatalf("batch failed: err=%v res=%+v", err, res)
+	}
+	var out struct {
+		Results []struct {
+			Tool   string          `json:"tool"`
+			OK     bool            `json:"ok"`
+			Output json.RawMessage `json:"output"`
+			Error  string          `json:"error"`
+		} `json:"results"`
+	}
+	raw, _ := json.Marshal(res.StructuredContent)
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatalf("decode batch output: %v (%s)", err, string(raw))
+	}
+	if len(out.Results) != 3 {
+		t.Fatalf("expected 3 batch results, got %d", len(out.Results))
+	}
+	if !out.Results[0].OK || !out.Results[1].OK || out.Results[2].OK {
+		t.Fatalf("unexpected batch ok flags: %s", string(raw))
+	}
+	if !strings.Contains(string(out.Results[1].Output), "batched-content") {
+		t.Fatalf("expected fs_read output in batch result, got %s", string(out.Results[1].Output))
+	}
+	if !strings.Contains(out.Results[2].Error, "unknown or unavailable tool") {
+		t.Fatalf("expected unknown tool error, got %q", out.Results[2].Error)
+	}
+
+	nested, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "batch",
+		Arguments: map[string]any{"calls": []map[string]any{{"tool": "batch", "args": map[string]any{}}}},
+	})
+	if err == nil && !nested.IsError {
+		t.Fatalf("expected nested batch to fail")
+	}
+}
+
+func TestReadOnlyProfileHidesDisallowedTools(t *testing.T) {
+	ctx := context.Background()
+	session := newTestSession(t, func(cfg *config.Config) {
+		cfg.Policy.Profile = config.ProfileReadOnly
+	})
+	listRes, err := session.ListTools(ctx, nil)
+	if err != nil {
+		t.Fatalf("ListTools: %v", err)
+	}
+	seen := map[string]bool{}
+	for _, tl := range listRes.Tools {
+		seen[tl.Name] = true
+	}
+	for _, hidden := range []string{"fs_write", "fs_edit", "fs_manage", "shell_exec", "shell_session_start", "mouse_action", "keyboard_action", "gui_batch", "app_launch", "process_kill"} {
+		if seen[hidden] {
+			t.Fatalf("readonly profile should hide %s from tools/list", hidden)
+		}
+	}
+	for _, visible := range []string{"fs_read", "fs_list", "fs_search", "ui_inspect", "screen_capture", "window_list", "batch"} {
+		if !seen[visible] {
+			t.Fatalf("readonly profile should keep %s in tools/list", visible)
+		}
+	}
+	if len(listRes.Tools) >= 20 {
+		t.Fatalf("expected readonly tools/list to be small, got %d tools", len(listRes.Tools))
+	}
+}
+
+func TestDisabledToolsHidden(t *testing.T) {
+	ctx := context.Background()
+	session := newTestSession(t, func(cfg *config.Config) {
+		cfg.Policy.DisabledTools = []string{"shell_exec"}
+	})
+	listRes, err := session.ListTools(ctx, nil)
+	if err != nil {
+		t.Fatalf("ListTools: %v", err)
+	}
+	for _, tl := range listRes.Tools {
+		if tl.Name == "shell_exec" {
+			t.Fatalf("disabled tool shell_exec should not be listed")
+		}
+	}
+}
+
+type batchResultView struct {
+	Results []struct {
+		Tool   string          `json:"tool"`
+		OK     bool            `json:"ok"`
+		Output json.RawMessage `json:"output"`
+		Error  string          `json:"error"`
+	} `json:"results"`
+}
+
+func decodeBatchResults(t *testing.T, res *mcp.CallToolResult) batchResultView {
+	t.Helper()
+	if res == nil || res.IsError {
+		t.Fatalf("batch call failed: %+v", res)
+	}
+	var out batchResultView
+	raw, _ := json.Marshal(res.StructuredContent)
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatalf("decode batch output: %v (%s)", err, string(raw))
+	}
+	return out
+}
+
+func TestBatchReadOnlyProfile(t *testing.T) {
+	ctx := context.Background()
+	session := newTestSession(t, func(cfg *config.Config) {
+		cfg.Policy.Profile = config.ProfileReadOnly
+	})
+
+	listRes, err := session.ListTools(ctx, nil)
+	if err != nil {
+		t.Fatalf("ListTools: %v", err)
+	}
+	var batchTool *mcp.Tool
+	for _, tl := range listRes.Tools {
+		if tl.Name == "batch" {
+			batchTool = tl
+		}
+	}
+	if batchTool == nil || batchTool.Annotations == nil {
+		t.Fatalf("batch tool missing annotations in readonly profile")
+	}
+	if !batchTool.Annotations.ReadOnlyHint {
+		t.Fatalf("batch should be ReadOnlyHint=true in readonly profile")
+	}
+	if batchTool.Annotations.DestructiveHint == nil || *batchTool.Annotations.DestructiveHint {
+		t.Fatalf("batch should be DestructiveHint=false in readonly profile")
+	}
+
+	tmpFile := filepath.Join(t.TempDir(), "ro.txt")
+	if err := os.WriteFile(tmpFile, []byte("readonly-content"), 0o644); err != nil {
+		t.Fatalf("write temp file: %v", err)
+	}
+	res, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "batch",
+		Arguments: map[string]any{
+			"calls": []map[string]any{
+				{"tool": "fs_read", "args": map[string]any{"path": tmpFile}},
+				{"tool": "fs_write", "args": map[string]any{"path": tmpFile, "content": "nope"}},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("batch readonly call: %v", err)
+	}
+	out := decodeBatchResults(t, res)
+	if len(out.Results) != 2 {
+		t.Fatalf("expected 2 results, got %d", len(out.Results))
+	}
+	if !out.Results[0].OK || !strings.Contains(string(out.Results[0].Output), "readonly-content") {
+		t.Fatalf("expected fs_read to succeed in readonly batch, got %+v", out.Results[0])
+	}
+	if out.Results[1].OK || !strings.Contains(out.Results[1].Error, "unknown or unavailable tool") {
+		t.Fatalf("expected fs_write to be rejected in readonly batch, got %+v", out.Results[1])
+	}
+	got, err := os.ReadFile(tmpFile)
+	if err != nil {
+		t.Fatalf("read temp file: %v", err)
+	}
+	if string(got) != "readonly-content" {
+		t.Fatalf("readonly batch modified file: %q", string(got))
+	}
+}
+
+func TestBatchDisabledToolRejected(t *testing.T) {
+	ctx := context.Background()
+	session := newTestSession(t, func(cfg *config.Config) {
+		cfg.Policy.DisabledTools = []string{"shell_exec"}
+	})
+	res, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "batch",
+		Arguments: map[string]any{
+			"calls": []map[string]any{
+				{"tool": "shell_exec", "args": map[string]any{"command": "echo should-not-run"}},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("batch call: %v", err)
+	}
+	out := decodeBatchResults(t, res)
+	if len(out.Results) != 1 || out.Results[0].OK || !strings.Contains(out.Results[0].Error, "unknown or unavailable tool") {
+		t.Fatalf("expected disabled tool to be rejected via batch, got %+v", out.Results)
+	}
+}
+
+func TestBatchValidationStopOnErrorAndImages(t *testing.T) {
+	ctx := context.Background()
+	session := newTestSession(t, nil)
+	tmpFile := filepath.Join(t.TempDir(), "exists.txt")
+	if err := os.WriteFile(tmpFile, []byte("fine"), 0o644); err != nil {
+		t.Fatalf("write temp file: %v", err)
+	}
+
+	// Required-field schema validation applies to batch subcalls.
+	badArgs, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "batch",
+		Arguments: map[string]any{
+			"calls": []map[string]any{
+				{"tool": "clipboard_set", "args": map[string]any{}},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("batch bad args call: %v", err)
+	}
+	badOut := decodeBatchResults(t, badArgs)
+	if len(badOut.Results) != 1 || badOut.Results[0].OK || !strings.Contains(badOut.Results[0].Error, "validating arguments for clipboard_set") {
+		t.Fatalf("expected schema validation failure for clipboard_set {}, got %+v", badOut.Results)
+	}
+
+	// stop_on_error halts after the first failure.
+	stopRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "batch",
+		Arguments: map[string]any{
+			"stop_on_error": true,
+			"calls": []map[string]any{
+				{"tool": "fs_read", "args": map[string]any{"path": filepath.Join(t.TempDir(), "missing.txt")}},
+				{"tool": "fs_read", "args": map[string]any{"path": tmpFile}},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("batch stop_on_error call: %v", err)
+	}
+	stopOut := decodeBatchResults(t, stopRes)
+	if len(stopOut.Results) != 1 || stopOut.Results[0].OK {
+		t.Fatalf("expected stop_on_error to halt after first failure, got %+v", stopOut.Results)
+	}
+
+	// Invalid trailing entries are rejected before any earlier call runs.
+	blockedPath := filepath.Join(t.TempDir(), "must-not-exist.txt")
+	preRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "batch",
+		Arguments: map[string]any{
+			"calls": []map[string]any{
+				{"tool": "fs_write", "args": map[string]any{"path": blockedPath, "content": "written"}},
+				{"tool": ""},
+			},
+		},
+	})
+	if err == nil && (preRes == nil || !preRes.IsError) {
+		t.Fatalf("expected batch with blank trailing tool to fail")
+	}
+	if _, statErr := os.Stat(blockedPath); !os.IsNotExist(statErr) {
+		t.Fatalf("batch ran earlier call before rejecting invalid trailing entry")
+	}
+
+	// Images returned by subcalls are forwarded with the batch response.
+	tmpImg := filepath.Join(t.TempDir(), "batch-dot.png")
+	var pngBuf bytes.Buffer
+	if err := png.Encode(&pngBuf, image.NewRGBA(image.Rect(0, 0, 4, 4))); err != nil {
+		t.Fatalf("encode png: %v", err)
+	}
+	if err := os.WriteFile(tmpImg, pngBuf.Bytes(), 0o644); err != nil {
+		t.Fatalf("write png: %v", err)
+	}
+	imgRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "batch",
+		Arguments: map[string]any{
+			"calls": []map[string]any{
+				{"tool": "fs_read", "args": map[string]any{"path": tmpImg}},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("batch image call: %v", err)
+	}
+	imgOut := decodeBatchResults(t, imgRes)
+	if len(imgOut.Results) != 1 || !imgOut.Results[0].OK {
+		t.Fatalf("expected image subcall to succeed, got %+v", imgOut.Results)
+	}
+	foundImage := false
+	for _, c := range imgRes.Content {
+		if _, ok := c.(*mcp.ImageContent); ok {
+			foundImage = true
+		}
+	}
+	if !foundImage {
+		t.Fatalf("expected batch response to forward ImageContent, got %d content items", len(imgRes.Content))
+	}
+}
+
+func TestShellSessionEarlyReturn(t *testing.T) {
+	ctx := context.Background()
+	session := newTestSession(t, nil)
+
+	startSession := func() string {
+		t.Helper()
+		startRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+			Name:      "shell_session_start",
+			Arguments: map[string]any{"shell": "cmd"},
+		})
+		if err != nil || startRes.IsError {
+			t.Fatalf("shell_session_start failed: err=%v res=%+v", err, startRes)
+		}
+		var started struct {
+			SessionID string `json:"session_id"`
+		}
+		raw, _ := json.Marshal(startRes.StructuredContent)
+		if err := json.Unmarshal(raw, &started); err != nil || started.SessionID == "" {
+			t.Fatalf("bad session start output: %s", string(raw))
+		}
+		return started.SessionID
+	}
+
+	// Exiting the process wakes the send immediately despite a long wait_ms.
+	exitID := startSession()
+	start := time.Now()
+	exitRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "shell_session_send",
+		Arguments: map[string]any{"session_id": exitID, "input": "exit", "wait_ms": 10000},
+	})
+	if err != nil || exitRes.IsError {
+		t.Fatalf("shell_session_send exit failed: err=%v res=%+v", err, exitRes)
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("send on exited session waited too long: %v", elapsed)
+	}
+	exitRaw, _ := json.Marshal(exitRes.StructuredContent)
+	if !strings.Contains(string(exitRaw), `"running":false`) {
+		t.Fatalf("expected running=false after exit, got %s", string(exitRaw))
+	}
+	if closeRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "shell_session_close",
+		Arguments: map[string]any{"session_id": exitID},
+	}); err != nil || closeRes.IsError {
+		t.Fatalf("shell_session_close failed: err=%v res=%+v", err, closeRes)
+	}
+
+	// A read-only poll returns already-buffered output without waiting the full wait_ms.
+	pollID := startSession()
+	defer func() {
+		_, _ = session.CallTool(ctx, &mcp.CallToolParams{
+			Name:      "shell_session_close",
+			Arguments: map[string]any{"session_id": pollID},
+		})
+	}()
+	if res, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "shell_session_send",
+		Arguments: map[string]any{"session_id": pollID, "input": "ping -n 2 127.0.0.1 >nul & echo poll-ready", "wait_ms": 50},
+	}); err != nil || res.IsError {
+		t.Fatalf("shell_session_send delayed command failed: err=%v res=%+v", err, res)
+	}
+	time.Sleep(2 * time.Second)
+	pollStart := time.Now()
+	pollRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "shell_session_send",
+		Arguments: map[string]any{"session_id": pollID, "wait_ms": 10000},
+	})
+	if err != nil || pollRes.IsError {
+		t.Fatalf("shell_session_send poll failed: err=%v res=%+v", err, pollRes)
+	}
+	if elapsed := time.Since(pollStart); elapsed > 2*time.Second {
+		t.Fatalf("read-only poll with buffered output waited too long: %v", elapsed)
+	}
+	pollRaw, _ := json.Marshal(pollRes.StructuredContent)
+	if !strings.Contains(string(pollRaw), "poll-ready") {
+		t.Fatalf("expected buffered poll-ready output, got %s", string(pollRaw))
 	}
 }

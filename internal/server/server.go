@@ -28,6 +28,9 @@ var Version = "0.1.0-dev"
 
 // NewMCPServer constructs the MCP server and registers all tool packs and resources.
 func NewMCPServer(deps tools.Dependencies) *mcp.Server {
+	if deps.Registry == nil {
+		deps.Registry = tools.NewRegistry()
+	}
 	srv := mcp.NewServer(&mcp.Implementation{
 		Name:        "gemini-pc-mcp",
 		Title:       "PC Control",
@@ -36,9 +39,19 @@ func NewMCPServer(deps tools.Dependencies) *mcp.Server {
 		WebsiteURL:  "https://github.com/Waddah0-0/gemini-pc-mcp",
 		Icons:       serverIcons(deps.PublicURL),
 	}, &mcp.ServerOptions{
-		Instructions: "Full-control host computer MCP server. Provides shell execution & interactive sessions, process management, filesystem read/write/edit/search/manage, DPI-aware screen vision, mouse/keyboard input, gui_batch multi-step automation (prefer gui_batch with capture_after=true for multi-click/type workflows to minimize roundtrips), fast Windows UI Automation inspection, window/app management, clipboard, notifications, and media control.",
+		Instructions: "Full-control host computer MCP server. Provides shell execution & interactive sessions, process management, filesystem read/write/edit/search/manage, DPI-aware screen vision, mouse/keyboard input, gui_batch multi-step automation (prefer gui_batch with capture_after=true for multi-click/type workflows), batch for running multiple independent tool calls in one turn (saves quota and roundtrips), fast Windows UI Automation inspection, window/app management, clipboard, notifications, and media control.",
+		// Tools and resources are static for the lifetime of the server, so clients that support
+		// MCP list caching can avoid refetching them while the daemon runs.
+		SetCacheable: func(_ context.Context, req mcp.Request, c *mcp.Cacheable) {
+			switch req.(type) {
+			case *mcp.ListToolsRequest, *mcp.ListResourcesRequest, *mcp.ListResourceTemplatesRequest:
+				c.TTLMs = 300000
+				c.CacheScope = "private"
+			}
+		},
 	})
 
+	tools.RegisterBatch(srv, deps)
 	shell.Register(srv, deps)
 	fs.Register(srv, deps)
 	gui.Register(srv, deps)

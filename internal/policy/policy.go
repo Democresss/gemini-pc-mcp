@@ -136,6 +136,18 @@ func (e *Engine) SetPaused(p bool) {
 	e.paused.Store(p)
 }
 
+// ToolAllowed reports whether a tool is statically permitted by the active profile and disabled list.
+// Tools that fail this check are neither advertised in tools/list nor callable.
+func (e *Engine) ToolAllowed(toolName string, readOnly bool) bool {
+	if _, disabled := e.disabledTools[strings.ToLower(toolName)]; disabled {
+		return false
+	}
+	if e.cfg.Profile == config.ProfileReadOnly && !readOnly {
+		return false
+	}
+	return true
+}
+
 // CheckTool verifies kill-switch, profile permissions, disabled list, and rate limit.
 func (e *Engine) CheckTool(toolName string, readOnly bool) error {
 	if e.paused.Load() {

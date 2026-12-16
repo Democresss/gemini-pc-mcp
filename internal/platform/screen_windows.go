@@ -11,6 +11,7 @@ import (
 	"image/jpeg"
 	"math"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -89,7 +90,15 @@ type bitmapInfo struct {
 }
 
 // ListDisplays enumerates all connected Windows monitors with physical bounds and DPI scale factors.
+// Results are cached briefly so repeated screenshots and gui_batch captures skip monitor enumeration.
 func (b *windowsBackend) ListDisplays(_ context.Context) ([]DisplayInfo, error) {
+	const displayCacheTTL = 2 * time.Second
+	b.displayMu.Lock()
+	defer b.displayMu.Unlock()
+	if len(b.displays) > 0 && time.Since(b.displaysAt) < displayCacheTTL {
+		return append([]DisplayInfo(nil), b.displays...), nil
+	}
+
 	var displays []DisplayInfo
 	cb := syscall.NewCallback(func(hMon uintptr, _ uintptr, _ uintptr, _ uintptr) uintptr {
 		var mi monitorInfoExW
@@ -121,6 +130,8 @@ func (b *windowsBackend) ListDisplays(_ context.Context) ([]DisplayInfo, error) 
 	if len(displays) == 0 {
 		return nil, errors.New("no displays found")
 	}
+	b.displays = append([]DisplayInfo(nil), displays...)
+	b.displaysAt = time.Now()
 	return displays, nil
 }
 

@@ -76,7 +76,7 @@ Yes, if you treat it like any remote admin tool on your own machine. Here is wha
 - **Local-only kill-switch and tray icon.** Run with `--tray` to get a green/red icon in your Windows taskbar (right-click to pause remote access, open the local dashboard, copy your URL/PIN, or quit). The local dashboard at `http://127.0.0.1:8765/ui` rejects any request coming through a tunnel with `403`.
 - **Approval prompts, profiles, and Recycle Bin deletes.** Read-only tools run right away, while shell, write, and input tools trigger Gemini's native "Allow once / Always allow" prompt. You can switch to `--profile balanced` or `--profile readonly`, restrict folders with `allowed_paths`/`denied_paths`, and deletes go to the Windows Recycle Bin by default (`use_recycle_bin: true`). Every call is logged locally to `%LOCALAPPDATA%\gemini-pc-mcp\audit.jsonl`.
 
-Honest limits: if you run `--profile full` and click "Always allow" on `shell_exec`, an untrusted webpage or document with prompt injection could trick the model into running commands. Keep confirmations enabled for destructive tools or use `--profile balanced` / `readonly` when browsing untrusted content. Full threat model in [docs/security.md](docs/security.md).
+Honest limits: if you run `--profile full` and click "Always allow" on `shell_exec`, an untrusted webpage or document with prompt injection could trick the model into running commands. Keep confirmations enabled for destructive tools or use `--profile balanced` / `readonly` when browsing untrusted content. Approving `batch` covers every tool call inside it, and choosing "Always allow" for `batch` skips future prompts for those subcalls too, so prefer "Allow once" for `batch` when you rely on per-action prompts and use `--profile readonly` for untrusted content. Full threat model in [docs/security.md](docs/security.md).
 
 ## How to use it (Gemini web and mobile)
 
@@ -136,12 +136,13 @@ No tunnel or OAuth needed when running locally. Use `--transport stdio`:
 
 More local client configs in [docs/local-clients.md](docs/local-clients.md).
 
-## Tools included (28 tools + 3 resources)
+## Tools included (29 tools + 3 resources)
 
 | Category | Tools | What they do |
 |---|---|---|
 | Screen & UI | `screen_info`, `screen_capture`, `ui_inspect`, `ui_click` | Monitor DPI info, compressed JPEG screenshots, fast cached Windows UI Automation tree with interactive filtering, and live semantic click by element name |
 | Mouse & Keyboard | `mouse_action`, `keyboard_action`, `gui_batch` | Smooth eased mouse movement/clicks/drag/scroll, Unicode typing and hotkeys, plus multi-step `gui_batch` sequences (`ui_click`, `ui_wait`, and optional `capture_after: true`) |
+| Automation | `batch` | Run several registered tool calls in one request and get every result back together, cutting model roundtrips, quota use, and latency |
 | Windows & Apps | `window_list`, `window_manage`, `app_launch` | List visible windows, focus/resize/minimize/maximize/close windows, and launch apps, files, or URLs |
 | Shell & Processes | `shell_exec`, `shell_session_start`, `shell_session_send`, `shell_session_close`, `process_list`, `process_kill` | One-shot PowerShell/cmd commands, persistent interactive terminal sessions, and process listing/termination |
 | Files | `fs_read`, `fs_write`, `fs_edit`, `fs_list`, `fs_search`, `fs_manage` | Line-range text reads, native image viewing (`.png`/`.jpg`/`.webp`), atomic writes, exact edits, directory trees, glob/regex search, and Recycle Bin safe deletes |
@@ -170,7 +171,7 @@ flowchart LR
     Tunnel -- "127.0.0.1:8765" --> Auth["OAuth 2.1 + Host Allowlist"]
     Local["Local Clients (Stdio)"] --> MCP
     Auth --> Policy["Policy Engine (Kill-Switch / Profiles / Audit)"]
-    Policy --> MCP["MCP Core (28 Tools + 3 Resources)"]
+    Policy --> MCP["MCP Core (29 Tools + 3 Resources)"]
     MCP --> Win32["Windows Backend (Win32 / GDI / SendInput / UIA / Overlay / Tray)"]
     UI["Local UI (127.0.0.1:8765/ui)"] -. "Pause / Revoke / Live Log" .-> Policy
 ```
