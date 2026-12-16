@@ -27,7 +27,7 @@ Once running, note the two values printed in the terminal:
 3. Paste your Public MCP URL (`https://<your-pc>.<your-tailnet>.ts.net/mcp`) and click **Next**. Leave "Additional settings" empty because `gemini-pc-mcp` handles OAuth discovery (RFC 9728 and RFC 8414) and dynamic client registration (RFC 7591) automatically.
 4. A browser window will open your PC's consent screen. Check that the client says **Google** and the redirect host is `oauth-redirect.googleusercontent.com`.
 5. Enter the pairing PIN from your terminal and click **Approve Access** (or press Enter).
-6. Gemini redirects back, exchanges the authorization code with PKCE S256, fetches the tool list, and opens the **Save your custom app** dialog showing **PC Control** and all 25 actions.
+6. Gemini redirects back, exchanges the authorization code with PKCE S256, fetches the tool list, and opens the **Save your custom app** dialog showing **PC Control** and all 30 tools.
 7. Click **Connect**.
 
 Because tokens are persisted locally (DPAPI-encrypted in `%LOCALAPPDATA%\gemini-pc-mcp\oauth_state.dat`) and rotated via refresh tokens, you do not need to re-pair after restarting `gemini-pc-mcp` as long as your public URL stays the same.
@@ -40,7 +40,13 @@ In any Gemini web or mobile chat, type `@PC Control` followed by what you want d
 - `@PC Control take a screenshot and tell me what windows are open`
 - `@PC Control open Notepad and type "Hello from Gemini!"`
 
-Read-only tools run immediately. Shell, file write, and input tools prompt for confirmation inside Gemini ("Allow once" or "Always allow").
+Read-only tools (including `batch_read`) run immediately. Shell, file write, input tools, and `batch` prompt for confirmation inside Gemini ("Allow once" or "Always allow"). Approving `batch` covers every tool call inside it, and "Always allow" on `batch` skips future prompts for those subcalls, so prefer "Allow once" for `batch` when you want per-action control.
+
+## Saving Gemini quota and latency
+
+- Let Gemini use `batch_read` for independent read-only steps (such as listing a folder and reading two files), `batch` for multiple edits/writes, or `gui_batch` with `capture_after: true` for multi-step clicks. Each tool call is a full model turn, so combining steps cuts quota use and wall-clock time.
+- Use `--profile readonly` or `policy.disabled_tools` when you do not need write access. Tools that cannot run are hidden from the tool list, so Gemini sends a much smaller schema and never wastes a turn on a denied tool.
+- Ask for focused `screen_capture` regions (`region_x/y/w/h`, lower `max_width`) and filtered `ui_inspect` queries (`query`, `max_elements`) when the full screen or full accessibility tree is not needed. Smaller results stay in context and keep follow-up turns fast.
 
 ## Syncing new tools after an upgrade
 

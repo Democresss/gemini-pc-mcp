@@ -24,6 +24,7 @@ type interactiveSession struct {
 	shellName string
 	cmd       *exec.Cmd
 	stdin     io.WriteCloser
+	doneCh    chan struct{}
 
 	mu      sync.Mutex
 	buf     bytes.Buffer
@@ -57,6 +58,12 @@ func (s *interactiveSession) drain() (string, bool) {
 	out := s.buf.String()
 	s.buf.Reset()
 	return out, !s.exited
+}
+
+func (s *interactiveSession) hasOutput() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.buf.Len() > 0
 }
 
 func (s *interactiveSession) close() error {
@@ -149,15 +156,28 @@ func registerSessionStart(srv *mcp.Server, deps tools.Dependencies, mgr *session
 			shellName: bin,
 			cmd:       cmd,
 			stdin:     stdin,
+			doneCh:    make(chan struct{}),
 		}
-		go sess.pump(stdout)
-		go sess.pump(stderr)
+		var pumps sync.WaitGroup
+		pumps.Add(2)
 		go func() {
+			defer pumps.Done()
+			sess.pump(stdout)
+		}()
+		go func() {
+			defer pumps.Done()
+			sess.pump(stderr)
+		}()
+		go func() {
+			// Let both output readers reach EOF before cmd.Wait closes the pipes,
+			// so final output is never lost and no send sees partial output.
+			pumps.Wait()
 			err := cmd.Wait()
 			sess.mu.Lock()
 			sess.exited = true
 			sess.exitErr = err
 			sess.mu.Unlock()
+			close(sess.doneCh)
 		}()
 
 		mgr.mu.Lock()
@@ -172,7 +192,7 @@ type sessionSendInput struct {
 	SessionID     string `json:"session_id" jsonschema:"Interactive session ID from shell_session_start"`
 	Input         string `json:"input,omitempty" jsonschema:"Command or text to write to session stdin (leave empty to just read new output)"`
 	AppendNewline *bool  `json:"append_newline,omitempty" jsonschema:"Append newline after input (default true)"`
-	WaitMs        int    `json:"wait_ms,omitempty" jsonschema:"Milliseconds to wait for command output to settle (default 1500, max 30000)"`
+	WaitMs        int    `json:"wait_ms,omitempty" jsonschema:"Milliseconds to wait for command output (default 1500, max 30000)"`
 }
 
 type sessionSendOutput struct {
@@ -229,10 +249,18 @@ func registerSessionSend(srv *mcp.Server, deps tools.Dependencies, mgr *sessionM
 			waitMs = 30000
 		}
 
-		select {
-		case <-time.After(time.Duration(waitMs) * time.Millisecond):
-		case <-ctx.Done():
-			return sessionSendOutput{}, ctx.Err()
+		// A read-only poll returns already-buffered output immediately instead of waiting.
+		if in.Input != "" || !sess.hasOutput() {
+			// Wait the requested wait_ms, or return early if the session process exits
+			// (in which case no more output can arrive).
+			deadline := time.NewTimer(time.Duration(waitMs) * time.Millisecond)
+			defer deadline.Stop()
+			select {
+			case <-deadline.C:
+			case <-sess.doneCh:
+			case <-ctx.Done():
+				return sessionSendOutput{}, ctx.Err()
+			}
 		}
 
 		raw, running := sess.drain()
@@ -289,12 +317,12 @@ func resolveInteractiveShell(requested string) (string, []string) {
 		case "cmd", "cmd.exe":
 			return "cmd.exe", []string{"/Q"}
 		case "pwsh":
-			if p, err := exec.LookPath("pwsh"); err == nil {
+			if p := lookPwsh(); p != "" {
 				return p, []string{"-NoLogo", "-NoProfile", "-Command", "-"}
 			}
 			return "powershell.exe", []string{"-NoLogo", "-NoProfile", "-Command", "-"}
 		default:
-			if p, err := exec.LookPath("pwsh"); err == nil && req == "" {
+			if p := lookPwsh(); p != "" && req == "" {
 				return p, []string{"-NoLogo", "-NoProfile", "-Command", "-"}
 			}
 			return "powershell.exe", []string{"-NoLogo", "-NoProfile", "-Command", "-"}

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -130,6 +131,15 @@ func registerShellExec(srv *mcp.Server, deps tools.Dependencies) {
 	})
 }
 
+// lookPwsh caches the PowerShell 7 lookup so repeat shell_exec calls avoid repeated PATH scans.
+var lookPwsh = sync.OnceValue(func() string {
+	p, err := exec.LookPath("pwsh")
+	if err != nil {
+		return ""
+	}
+	return p
+})
+
 func resolveShell(requested, command string) (string, []string) {
 	req := strings.ToLower(strings.TrimSpace(requested))
 	if runtime.GOOS == "windows" {
@@ -137,12 +147,12 @@ func resolveShell(requested, command string) (string, []string) {
 		case "cmd", "cmd.exe":
 			return "cmd.exe", []string{"/C", command}
 		case "pwsh":
-			if p, err := exec.LookPath("pwsh"); err == nil {
+			if p := lookPwsh(); p != "" {
 				return p, []string{"-NoProfile", "-NonInteractive", "-Command", command}
 			}
 			return "powershell.exe", []string{"-NoProfile", "-NonInteractive", "-Command", command}
 		default:
-			if p, err := exec.LookPath("pwsh"); err == nil && req == "" {
+			if p := lookPwsh(); p != "" && req == "" {
 				return p, []string{"-NoProfile", "-NonInteractive", "-Command", command}
 			}
 			return "powershell.exe", []string{"-NoProfile", "-NonInteractive", "-Command", command}

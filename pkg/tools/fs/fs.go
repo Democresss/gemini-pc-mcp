@@ -534,18 +534,18 @@ func registerSearch(srv *mcp.Server, deps tools.Dependencies) {
 			if fErr != nil {
 				return nil
 			}
-			defer f.Close()
 
 			sc := bufio.NewScanner(f)
 			sc.Buffer(make([]byte, 32*1024), 1024*1024)
 			lineNo := 0
+			hitLimit := false
 			for sc.Scan() {
 				lineNo++
 				line := sc.Text()
 				if rx.MatchString(line) {
 					if len(out.Matches) >= limit {
-						out.Truncated = true
-						return errStop
+						hitLimit = true
+						break
 					}
 					snip := line
 					if len(snip) > 200 {
@@ -553,6 +553,11 @@ func registerSearch(srv *mcp.Server, deps tools.Dependencies) {
 					}
 					out.Matches = append(out.Matches, searchMatch{Path: p, Line: lineNo, Snippet: snip})
 				}
+			}
+			_ = f.Close()
+			if hitLimit {
+				out.Truncated = true
+				return errStop
 			}
 			return nil
 		})

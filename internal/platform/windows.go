@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf16"
 	"unsafe"
@@ -81,6 +82,10 @@ type processMemoryCounters struct {
 
 type windowsBackend struct {
 	smoothMouse bool
+
+	displayMu  sync.Mutex
+	displays   []DisplayInfo
+	displaysAt time.Time
 }
 
 // New returns the native Windows Platform implementation (pure Go Win32 syscalls, no CGo).

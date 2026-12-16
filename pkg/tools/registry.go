@@ -3,8 +3,12 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"reflect"
+	"sync"
 	"time"
 
+	"github.com/google/jsonschema-go/jsonschema"
 	mcpauth "github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -19,6 +23,55 @@ type Dependencies struct {
 	Transport  string // "http" or "stdio"
 	PublicURL  string // optional external HTTPS base URL (used for icon URLs)
 	OnActivity func(toolName, label string)
+	Registry   *Registry // populated by Register, used by the batch tool
+}
+
+// ToolInvoker executes a registered tool with decoded JSON-style arguments.
+type ToolInvoker func(ctx context.Context, args map[string]any) (*mcp.CallToolResult, error)
+
+type registeredTool struct {
+	invoker  ToolInvoker
+	readOnly bool
+}
+
+// Registry maps tool names to their policy-wrapped invokers so meta-tools can dispatch calls.
+type Registry struct {
+	mu       sync.RWMutex
+	invokers map[string]registeredTool
+}
+
+// NewRegistry creates an empty tool registry.
+func NewRegistry() *Registry {
+	return &Registry{invokers: make(map[string]registeredTool)}
+}
+
+func (r *Registry) add(name string, readOnly bool, inv ToolInvoker) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.invokers[name] = registeredTool{invoker: inv, readOnly: readOnly}
+	r.mu.Unlock()
+}
+
+// invoke runs a registered tool by name. found is false when the tool is not registered
+// (unknown name or hidden by the active policy profile). When readOnlyOnly is true,
+// non-read-only tools are rejected before execution.
+func (r *Registry) invoke(ctx context.Context, name string, args map[string]any, readOnlyOnly bool) (res *mcp.CallToolResult, found bool, err error) {
+	if r == nil {
+		return nil, false, nil
+	}
+	r.mu.RLock()
+	entry, ok := r.invokers[name]
+	r.mu.RUnlock()
+	if !ok {
+		return nil, false, nil
+	}
+	if readOnlyOnly && !entry.readOnly {
+		return nil, true, fmt.Errorf("tool %q is not read-only; use batch for write or exec tools", name)
+	}
+	res, err = entry.invoker(ctx, args)
+	return res, true, err
 }
 
 // IsGUITool reports whether a tool performs active screen/GUI computer use.
@@ -44,6 +97,10 @@ func activityLabel(tool *mcp.Tool) string {
 		return "Gemini · Typing / key input"
 	case "gui_batch":
 		return "Gemini · Running GUI sequence"
+	case "batch":
+		return "Gemini · Running tool batch"
+	case "batch_read":
+		return "Gemini · Reading data in batch"
 	case "ui_inspect":
 		return "Gemini · Inspecting UI"
 	case "ui_click":
@@ -77,7 +134,76 @@ func activityLabel(tool *mcp.Tool) string {
 // BoolPtr returns a pointer to b (convenience for ToolAnnotations.DestructiveHint / OpenWorldHint).
 func BoolPtr(b bool) *bool { return &b }
 
+// stripDuplicateTitle removes the duplicated annotations.title (top-level Tool.Title wins per MCP spec)
+// so tools/list carries every label once.
+func stripDuplicateTitle(tool *mcp.Tool) *mcp.Tool {
+	t := *tool
+	if t.Annotations != nil {
+		a := *t.Annotations
+		a.Title = ""
+		t.Annotations = &a
+	}
+	return &t
+}
+
+func clientIDFromContext(ctx context.Context) string {
+	if ti := mcpauth.TokenInfoFromContext(ctx); ti != nil && ti.UserID != "" {
+		return ti.UserID
+	}
+	return "local-stdio"
+}
+
+// decodeInvoker adapts a typed handler to raw map arguments for Registry dispatch.
+// It mirrors the MCP SDK's typed input path (including JSON Schema validation of required
+// fields) so subcalls dispatched by batch reject invalid arguments the same way direct calls do.
+func decodeInvoker[In any](name string, run func(context.Context, In) (*mcp.CallToolResult, error)) ToolInvoker {
+	rt := reflect.TypeFor[In]()
+	for rt.Kind() == reflect.Pointer {
+		rt = rt.Elem()
+	}
+	var resolved *jsonschema.Resolved
+	var schemaErr error
+	if rt != reflect.TypeFor[any]() {
+		var schema *jsonschema.Schema
+		schema, schemaErr = jsonschema.ForType(rt, &jsonschema.ForOptions{})
+		if schemaErr == nil && schema != nil {
+			resolved, schemaErr = schema.Resolve(&jsonschema.ResolveOptions{ValidateDefaults: true})
+		}
+	}
+
+	return func(ctx context.Context, args map[string]any) (*mcp.CallToolResult, error) {
+		if schemaErr != nil {
+			return nil, fmt.Errorf("invalid schema for %s: %w", name, schemaErr)
+		}
+		if args == nil {
+			args = map[string]any{}
+		}
+		b, err := json.Marshal(args)
+		if err != nil {
+			return nil, fmt.Errorf("encode arguments for %s: %w", name, err)
+		}
+		if resolved != nil {
+			var normalized any
+			if err := json.Unmarshal(b, &normalized); err != nil {
+				return nil, fmt.Errorf("invalid arguments for %s: %w", name, err)
+			}
+			if err := resolved.Validate(normalized); err != nil {
+				return nil, fmt.Errorf("validating arguments for %s: %w", name, err)
+			}
+		}
+		var input In
+		if len(args) > 0 {
+			if err := json.Unmarshal(b, &input); err != nil {
+				return nil, fmt.Errorf("invalid arguments for %s: %w", name, err)
+			}
+		}
+		return run(ctx, input)
+	}
+}
+
 // Register adds a typed MCP tool wrapped with policy enforcement and structured audit logging.
+// It omits outputSchema from tools/list (Gemini never uses it) and still returns both text JSON
+// content and structured content.
 func Register[In, Out any](
 	srv *mcp.Server,
 	deps Dependencies,
@@ -85,15 +211,13 @@ func Register[In, Out any](
 	handler func(ctx context.Context, input In) (Out, error),
 ) {
 	readOnly := tool.Annotations != nil && tool.Annotations.ReadOnlyHint
+	if deps.Policy != nil && !deps.Policy.ToolAllowed(tool.Name, readOnly) {
+		return
+	}
 
-	mcp.AddTool(srv, tool, func(ctx context.Context, _ *mcp.CallToolRequest, input In) (*mcp.CallToolResult, Out, error) {
-		var zero Out
+	invoke := func(ctx context.Context, input In) (*mcp.CallToolResult, error) {
 		start := time.Now()
-
-		clientID := "local-stdio"
-		if ti := mcpauth.TokenInfoFromContext(ctx); ti != nil && ti.UserID != "" {
-			clientID = ti.UserID
-		}
+		clientID := clientIDFromContext(ctx)
 
 		argsSummary := ""
 		if b, err := json.Marshal(input); err == nil {
@@ -110,7 +234,7 @@ func Register[In, Out any](
 				OK:         false,
 				Error:      err.Error(),
 			})
-			return nil, zero, err
+			return nil, err
 		}
 
 		if deps.OnActivity != nil {
@@ -130,7 +254,25 @@ func Register[In, Out any](
 			ev.Error = err.Error()
 		}
 		deps.Policy.RecordAudit(ev)
-		return nil, out, err
+		if err != nil {
+			return nil, err
+		}
+
+		b, err := json.Marshal(out)
+		if err != nil {
+			return nil, fmt.Errorf("marshaling output: %w", err)
+		}
+		return &mcp.CallToolResult{
+			Content:           []mcp.Content{&mcp.TextContent{Text: string(b)}},
+			StructuredContent: json.RawMessage(b),
+		}, nil
+	}
+
+	deps.Registry.add(tool.Name, readOnly, decodeInvoker(tool.Name, invoke))
+
+	mcp.AddTool(srv, stripDuplicateTitle(tool), func(ctx context.Context, _ *mcp.CallToolRequest, input In) (*mcp.CallToolResult, any, error) {
+		res, err := invoke(ctx, input)
+		return res, nil, err
 	})
 }
 
@@ -143,14 +285,13 @@ func RegisterRaw[In any](
 	handler func(ctx context.Context, input In) (*mcp.CallToolResult, error),
 ) {
 	readOnly := tool.Annotations != nil && tool.Annotations.ReadOnlyHint
+	if deps.Policy != nil && !deps.Policy.ToolAllowed(tool.Name, readOnly) {
+		return
+	}
 
-	mcp.AddTool(srv, tool, func(ctx context.Context, _ *mcp.CallToolRequest, input In) (*mcp.CallToolResult, any, error) {
+	invoke := func(ctx context.Context, input In) (*mcp.CallToolResult, error) {
 		start := time.Now()
-
-		clientID := "local-stdio"
-		if ti := mcpauth.TokenInfoFromContext(ctx); ti != nil && ti.UserID != "" {
-			clientID = ti.UserID
-		}
+		clientID := clientIDFromContext(ctx)
 
 		argsSummary := ""
 		if b, err := json.Marshal(input); err == nil {
@@ -167,7 +308,7 @@ func RegisterRaw[In any](
 				OK:         false,
 				Error:      err.Error(),
 			})
-			return nil, nil, err
+			return nil, err
 		}
 
 		if deps.OnActivity != nil {
@@ -187,6 +328,13 @@ func RegisterRaw[In any](
 			ev.Error = err.Error()
 		}
 		deps.Policy.RecordAudit(ev)
+		return res, err
+	}
+
+	deps.Registry.add(tool.Name, readOnly, decodeInvoker(tool.Name, invoke))
+
+	mcp.AddTool(srv, stripDuplicateTitle(tool), func(ctx context.Context, _ *mcp.CallToolRequest, input In) (*mcp.CallToolResult, any, error) {
+		res, err := invoke(ctx, input)
 		return res, nil, err
 	})
 }
