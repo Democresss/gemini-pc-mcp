@@ -119,6 +119,10 @@ Your terminal prints your MCP URL, pairing PIN, and local dashboard link:
 
 The HTTP transport is stateless and tokens are saved locally, so restarting `gemini-pc-mcp` or rebooting your PC keeps Gemini connected without re-pairing. Detailed walkthrough and troubleshooting: [docs/gemini-app-setup.md](docs/gemini-app-setup.md).
 
+### 4. Optional: add the companion Gemini Skill
+
+For faster runs and fewer wasted turns, add [skills/pc-control/SKILL.md](skills/pc-control/SKILL.md) under **Gemini -> Skills** (or drop it into your Gemini CLI / Antigravity skills folder). It teaches Gemini to stay silent on file and terminal work, group reads with `batch_read`, chain GUI actions with `gui_batch`, prefer Windows UI Automation over blind clicks, and notify you when long or scheduled tasks finish.
+
 ## Local clients (Gemini CLI, Claude Desktop, Cursor)
 
 No tunnel or OAuth needed when running locally. Use `--transport stdio`:
