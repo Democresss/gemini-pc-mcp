@@ -323,6 +323,45 @@ func TestBatchToolAndCompactList(t *testing.T) {
 	if err == nil && !nested.IsError {
 		t.Fatalf("expected nested batch to fail")
 	}
+
+	nestedRead, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "batch",
+		Arguments: map[string]any{"calls": []map[string]any{{"tool": "batch_read", "args": map[string]any{}}}},
+	})
+	if err == nil && !nestedRead.IsError {
+		t.Fatalf("expected nesting batch_read inside batch to fail")
+	}
+
+	// batch_read runs read-only tools without write permissions and rejects write/exec tools.
+	readBatchRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "batch_read",
+		Arguments: map[string]any{
+			"calls": []map[string]any{
+				{"tool": "fs_read", "args": map[string]any{"path": tmpFile}},
+				{"tool": "fs_write", "args": map[string]any{"path": tmpFile, "content": "overwritten"}},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("batch_read call: %v", err)
+	}
+	readBatchOut := decodeBatchResults(t, readBatchRes)
+	if len(readBatchOut.Results) != 2 {
+		t.Fatalf("expected 2 batch_read results, got %d", len(readBatchOut.Results))
+	}
+	if !readBatchOut.Results[0].OK || !strings.Contains(string(readBatchOut.Results[0].Output), "batched-content") {
+		t.Fatalf("expected fs_read to succeed in batch_read, got %+v", readBatchOut.Results[0])
+	}
+	if readBatchOut.Results[1].OK || !strings.Contains(readBatchOut.Results[1].Error, "not read-only") {
+		t.Fatalf("expected fs_write to be rejected in batch_read, got %+v", readBatchOut.Results[1])
+	}
+	gotAfterReadBatch, err := os.ReadFile(tmpFile)
+	if err != nil {
+		t.Fatalf("read temp file after batch_read: %v", err)
+	}
+	if string(gotAfterReadBatch) != "batched-content" {
+		t.Fatalf("batch_read modified file: %q", string(gotAfterReadBatch))
+	}
 }
 
 func TestReadOnlyProfileHidesDisallowedTools(t *testing.T) {
@@ -338,12 +377,12 @@ func TestReadOnlyProfileHidesDisallowedTools(t *testing.T) {
 	for _, tl := range listRes.Tools {
 		seen[tl.Name] = true
 	}
-	for _, hidden := range []string{"fs_write", "fs_edit", "fs_manage", "shell_exec", "shell_session_start", "mouse_action", "keyboard_action", "gui_batch", "app_launch", "process_kill"} {
+	for _, hidden := range []string{"batch", "fs_write", "fs_edit", "fs_manage", "shell_exec", "shell_session_start", "mouse_action", "keyboard_action", "gui_batch", "app_launch", "process_kill"} {
 		if seen[hidden] {
 			t.Fatalf("readonly profile should hide %s from tools/list", hidden)
 		}
 	}
-	for _, visible := range []string{"fs_read", "fs_list", "fs_search", "ui_inspect", "screen_capture", "window_list", "batch"} {
+	for _, visible := range []string{"fs_read", "fs_list", "fs_search", "ui_inspect", "screen_capture", "window_list", "batch_read"} {
 		if !seen[visible] {
 			t.Fatalf("readonly profile should keep %s in tools/list", visible)
 		}
@@ -401,20 +440,23 @@ func TestBatchReadOnlyProfile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListTools: %v", err)
 	}
-	var batchTool *mcp.Tool
+	var batchReadTool *mcp.Tool
 	for _, tl := range listRes.Tools {
+		if tl.Name == "batch_read" {
+			batchReadTool = tl
+		}
 		if tl.Name == "batch" {
-			batchTool = tl
+			t.Fatalf("write batch tool should be hidden in readonly profile")
 		}
 	}
-	if batchTool == nil || batchTool.Annotations == nil {
-		t.Fatalf("batch tool missing annotations in readonly profile")
+	if batchReadTool == nil || batchReadTool.Annotations == nil {
+		t.Fatalf("batch_read tool missing annotations in readonly profile")
 	}
-	if !batchTool.Annotations.ReadOnlyHint {
-		t.Fatalf("batch should be ReadOnlyHint=true in readonly profile")
+	if !batchReadTool.Annotations.ReadOnlyHint {
+		t.Fatalf("batch_read should be ReadOnlyHint=true")
 	}
-	if batchTool.Annotations.DestructiveHint == nil || *batchTool.Annotations.DestructiveHint {
-		t.Fatalf("batch should be DestructiveHint=false in readonly profile")
+	if batchReadTool.Annotations.DestructiveHint == nil || *batchReadTool.Annotations.DestructiveHint {
+		t.Fatalf("batch_read should be DestructiveHint=false")
 	}
 
 	tmpFile := filepath.Join(t.TempDir(), "ro.txt")
@@ -422,7 +464,7 @@ func TestBatchReadOnlyProfile(t *testing.T) {
 		t.Fatalf("write temp file: %v", err)
 	}
 	res, err := session.CallTool(ctx, &mcp.CallToolParams{
-		Name: "batch",
+		Name: "batch_read",
 		Arguments: map[string]any{
 			"calls": []map[string]any{
 				{"tool": "fs_read", "args": map[string]any{"path": tmpFile}},

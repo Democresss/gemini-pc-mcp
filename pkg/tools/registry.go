@@ -29,39 +29,48 @@ type Dependencies struct {
 // ToolInvoker executes a registered tool with decoded JSON-style arguments.
 type ToolInvoker func(ctx context.Context, args map[string]any) (*mcp.CallToolResult, error)
 
+type registeredTool struct {
+	invoker  ToolInvoker
+	readOnly bool
+}
+
 // Registry maps tool names to their policy-wrapped invokers so meta-tools can dispatch calls.
 type Registry struct {
 	mu       sync.RWMutex
-	invokers map[string]ToolInvoker
+	invokers map[string]registeredTool
 }
 
 // NewRegistry creates an empty tool registry.
 func NewRegistry() *Registry {
-	return &Registry{invokers: make(map[string]ToolInvoker)}
+	return &Registry{invokers: make(map[string]registeredTool)}
 }
 
-func (r *Registry) add(name string, inv ToolInvoker) {
+func (r *Registry) add(name string, readOnly bool, inv ToolInvoker) {
 	if r == nil {
 		return
 	}
 	r.mu.Lock()
-	r.invokers[name] = inv
+	r.invokers[name] = registeredTool{invoker: inv, readOnly: readOnly}
 	r.mu.Unlock()
 }
 
 // invoke runs a registered tool by name. found is false when the tool is not registered
-// (unknown name or hidden by the active policy profile).
-func (r *Registry) invoke(ctx context.Context, name string, args map[string]any) (res *mcp.CallToolResult, found bool, err error) {
+// (unknown name or hidden by the active policy profile). When readOnlyOnly is true,
+// non-read-only tools are rejected before execution.
+func (r *Registry) invoke(ctx context.Context, name string, args map[string]any, readOnlyOnly bool) (res *mcp.CallToolResult, found bool, err error) {
 	if r == nil {
 		return nil, false, nil
 	}
 	r.mu.RLock()
-	inv, ok := r.invokers[name]
+	entry, ok := r.invokers[name]
 	r.mu.RUnlock()
 	if !ok {
 		return nil, false, nil
 	}
-	res, err = inv(ctx, args)
+	if readOnlyOnly && !entry.readOnly {
+		return nil, true, fmt.Errorf("tool %q is not read-only; use batch for write or exec tools", name)
+	}
+	res, err = entry.invoker(ctx, args)
 	return res, true, err
 }
 
@@ -90,6 +99,8 @@ func activityLabel(tool *mcp.Tool) string {
 		return "Gemini · Running GUI sequence"
 	case "batch":
 		return "Gemini · Running tool batch"
+	case "batch_read":
+		return "Gemini · Reading data in batch"
 	case "ui_inspect":
 		return "Gemini · Inspecting UI"
 	case "ui_click":
@@ -257,7 +268,7 @@ func Register[In, Out any](
 		}, nil
 	}
 
-	deps.Registry.add(tool.Name, decodeInvoker(tool.Name, invoke))
+	deps.Registry.add(tool.Name, readOnly, decodeInvoker(tool.Name, invoke))
 
 	mcp.AddTool(srv, stripDuplicateTitle(tool), func(ctx context.Context, _ *mcp.CallToolRequest, input In) (*mcp.CallToolResult, any, error) {
 		res, err := invoke(ctx, input)
@@ -320,7 +331,7 @@ func RegisterRaw[In any](
 		return res, err
 	}
 
-	deps.Registry.add(tool.Name, decodeInvoker(tool.Name, invoke))
+	deps.Registry.add(tool.Name, readOnly, decodeInvoker(tool.Name, invoke))
 
 	mcp.AddTool(srv, stripDuplicateTitle(tool), func(ctx context.Context, _ *mcp.CallToolRequest, input In) (*mcp.CallToolResult, any, error) {
 		res, err := invoke(ctx, input)

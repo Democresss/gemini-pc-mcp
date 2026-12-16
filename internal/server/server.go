@@ -39,7 +39,7 @@ func NewMCPServer(deps tools.Dependencies) *mcp.Server {
 		WebsiteURL:  "https://github.com/Waddah0-0/gemini-pc-mcp",
 		Icons:       serverIcons(deps.PublicURL),
 	}, &mcp.ServerOptions{
-		Instructions: "Full-control host computer MCP server. Provides shell execution & interactive sessions, process management, filesystem read/write/edit/search/manage, DPI-aware screen vision, mouse/keyboard input, gui_batch multi-step automation (prefer gui_batch with capture_after=true for multi-click/type workflows), batch for running multiple independent tool calls in one turn (saves quota and roundtrips), fast Windows UI Automation inspection, window/app management, clipboard, notifications, and media control.",
+		Instructions: "Full-control host computer MCP server. Provides shell execution & interactive sessions, process management, filesystem read/write/edit/search/manage, DPI-aware screen vision, mouse/keyboard input, gui_batch multi-step automation (prefer gui_batch with capture_after=true for multi-click/type workflows), batch_read for combining read-only calls without prompts and batch for combining write/mixed calls in one turn (saves quota and roundtrips), fast Windows UI Automation inspection, window/app management, clipboard, notifications, and media control.",
 		// Tools and resources are static for the lifetime of the server, so clients that support
 		// MCP list caching can avoid refetching them while the daemon runs.
 		SetCacheable: func(_ context.Context, req mcp.Request, c *mcp.Cacheable) {
