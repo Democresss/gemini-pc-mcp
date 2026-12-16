@@ -69,6 +69,9 @@ Recycle Bin, and lock my screen when you finish
 
 ## Is it secure? Where does your data go?
 
+> [!NOTE]
+> **Not against Gemini ToS.** `gemini-pc-mcp` connects through Google's official **Settings -> Connectors -> + Custom** MCP feature over standard Streamable HTTP and OAuth 2.1. It does not scrape browser cookies, reverse-engineer private Gemini APIs, spoof clients, or bypass usage limits. As with any tool, you are still responsible for what you ask Gemini to do on your machine or on third-party sites.
+
 Yes, if you treat it like any remote admin tool on your own machine. Here is what actually happens under the hood:
 
 - **No middleman server and no telemetry.** Traffic goes directly from your PC through the HTTPS tunnel you choose (Tailscale Funnel, ngrok, Cloudflare Tunnel, or your own proxy) straight to your own Gemini account. This project runs zero servers, collects zero analytics, and requires zero sign-ups. The entire codebase is open-source Go that you can audit and compile yourself.
