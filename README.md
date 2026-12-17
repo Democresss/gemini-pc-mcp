@@ -18,6 +18,12 @@ Control your Windows PC from the Gemini web or mobile app, or from any local MCP
 
 Ask Gemini from your browser or phone to open apps, look at your screen, click buttons, type text, read or edit local files, run PowerShell commands, or check what is slowing down your laptop.
 
+### Phone to Windows PC (side-by-side)
+
+https://github.com/user-attachments/assets/adea93e0-8f67-4427-93c3-ae07a679bf89
+
+### Desktop multi-app control and glowing screen border
+
 https://github.com/user-attachments/assets/87447992-0320-424f-8d01-abf7d97dbeda
 
 ## What you can use it for
