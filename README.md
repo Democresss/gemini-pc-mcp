@@ -29,7 +29,7 @@ https://github.com/user-attachments/assets/87447992-0320-424f-8d01-abf7d97dbeda
 ## What you can use it for
 
 - **Control your PC from your phone.** Ask Gemini on mobile to grab a file from your Desktop and summarize it, check if a long script or build finished, kill a frozen app, adjust volume or brightness, or lock your screen.
-- **Hands-off multi-app GUI tasks.** Gemini sees your screen via DPI-aware screenshots, reads native Windows UI elements, glides the mouse smoothly across apps, clicks buttons by name or coordinates, and types Unicode text or shortcuts. While Gemini is using your screen, a click-through glowing border wraps your monitor with a small top pill showing the current step (hidden from screenshots via `WDA_EXCLUDEFROMCAPTURE`).
+- **Hands-off multi-app GUI tasks.** Gemini sees your screen via DPI-aware screenshots, reads native Windows UI elements, glides the mouse smoothly across apps, clicks buttons by name or coordinates, and types Unicode text or shortcuts. While Gemini is using your screen, a click-through soft inset glow wraps your monitor with a minimal top pill showing the current step (visible in screenshots and recordings by default, or hidden via `ui.hide_overlay_in_capture: true`).
 - **Quiet background work.** File reads, edits, searches, PowerShell, interactive terminal sessions, process checks, and clipboard updates run silently in the background without moving your mouse, stealing focus, or lighting up the screen border.
 - **Everyday PC cleanup and dev tasks.** Sort Downloads, search folders for specific docs, inspect local `.png`/`.jpg` images directly, check why RAM is full, or run `git` and build commands remotely.
 
@@ -165,7 +165,7 @@ Read-only MCP resources: `host://system/summary`, `host://windows/open`, `host:/
 
 ## Configuration and CLI
 
-Run `gemini-pc-mcp init` to generate `%LOCALAPPDATA%\gemini-pc-mcp\config.yaml`, or see [config.example.yaml](config.example.yaml) for all options (`ui.overlay_mode: "gui" | "all"`, `ui.border_color`, `ui.smooth_mouse`, `ui.tray_enabled`, path rules, and rate limits).
+Run `gemini-pc-mcp init` to generate `%LOCALAPPDATA%\gemini-pc-mcp\config.yaml`, or see [config.example.yaml](config.example.yaml) for all options (`ui.overlay_mode: "gui" | "all"`, `ui.hide_overlay_in_capture`, `ui.border_color`, `ui.smooth_mouse`, `ui.tray_enabled`, path rules, and rate limits).
 
 ```text
 gemini-pc-mcp start    Run the MCP server (--transport, --tunnel, --public-url, --profile, --tray, --no-overlay, --no-smooth-mouse)
