@@ -23,7 +23,7 @@ Follow these rules whenever using the `PC Control` MCP connector so tasks finish
 
 - Call `ui_inspect` with `interactive_only: true` (and `window_handle` or `query` when you know the target window or button label) to get exact control names and coordinates.
 - Prefer `ui_click` (or `{"type": "ui_click", ...}` inside `gui_batch`) over raw `x, y` clicks whenever the element is exposed in the UIA tree.
-- Fall back to `screen_capture` + `mouse_action` for custom-drawn views (web pages, canvas apps, games, or Electron windows with minimal UIA trees). Use the coordinate mapping returned by `screen_capture` / `screen_info`.
+- Fall back to `screen_capture` + `mouse_action` for custom-drawn views (web pages, canvas apps, games, or Electron windows with minimal UIA trees). Use the coordinate mapping returned by `screen_capture` / `screen_info`. If your client omits screenshot pixels and only shows metadata, rely on `ui_inspect` plus `Ctrl+A` / `Ctrl+C` + `clipboard_get` (restoring the previous clipboard afterward) to read page text cleanly.
 
 ## 4. Window focus, tiling, and typing hygiene
 
