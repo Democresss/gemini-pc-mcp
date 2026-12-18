@@ -30,6 +30,9 @@ func Register(srv *mcp.Server, deps tools.Dependencies) {
 	registerList(srv, deps)
 	registerSearch(srv, deps)
 	registerManage(srv, deps)
+	registerProjectMap(srv, deps)
+	registerCodeOutline(srv, deps)
+	registerGitSummary(srv, deps)
 }
 
 type fsReadInput struct {

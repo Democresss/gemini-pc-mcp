@@ -1,4 +1,4 @@
-﻿//go:build windows
+//go:build windows
 
 package overlay
 
@@ -55,6 +55,9 @@ var (
 	procCreatePen          = gdi32.NewProc("CreatePen")
 	procRoundRect          = gdi32.NewProc("RoundRect")
 	procEllipse            = gdi32.NewProc("Ellipse")
+	procPolygon            = gdi32.NewProc("Polygon")
+	procCreateCompatibleBitmap = gdi32.NewProc("CreateCompatibleBitmap")
+	procBitBlt             = gdi32.NewProc("BitBlt")
 	procCreateRoundRectRgn = gdi32.NewProc("CreateRoundRectRgn")
 	procCreateFontW        = gdi32.NewProc("CreateFontW")
 	procSetBkMode          = gdi32.NewProc("SetBkMode")
@@ -66,6 +69,8 @@ var (
 
 const (
 	wsPopup = 0x80000000
+	wmEraseBkgnd = 0x0014
+	srccopy      = 0x00CC0020
 
 	wsExTopmost     = 0x00000008
 	wsExTransparent = 0x00000020
@@ -198,6 +203,12 @@ type winOverlay struct {
 	label   string
 	visible bool
 	phase   float64
+	pixBuf   []byte
+	pillBuf  []byte
+	topGlow  []float64
+	botGlow  []float64
+	leftGlow []float64
+	rightGlow []float64
 
 	readyCh chan struct{}
 	doneCh  chan struct{}
@@ -342,9 +353,9 @@ func (o *winOverlay) runLoop() {
 		0, 0, hInst, 0,
 	)
 
-	pillW, pillH := 284, 30
+	pillW, pillH := 384, 56
 	pillX := (o.screenW - pillW) / 2
-	pillY := 12
+	pillY := 8
 	titlePill, _ := windows.UTF16PtrFromString("Gemini PC Control Status")
 	o.pillHwnd, _, _ = procCreateWindowExW.Call(
 		exStyle,
@@ -366,12 +377,9 @@ func (o *winOverlay) runLoop() {
 			procSetWindowDisplayAffinity.Call(o.pillHwnd, wdaExclCap)
 		}
 	}
+	// Pill uses per-pixel alpha via UpdateLayeredWindow (true anti-aliased SDF glass + outer glow).
 	if o.pillHwnd != 0 {
-		procSetLayeredWindowAttributes.Call(o.pillHwnd, 0, 240, lwaAlpha)
-		rgn, _, _ := procCreateRoundRectRgn.Call(0, 0, uintptr(pillW+1), uintptr(pillH+1), 15, 15)
-		if rgn != 0 {
-			procSetWindowRgn.Call(o.pillHwnd, rgn, 1)
-		}
+		o.renderPill()
 	}
 
 	// Pre-render the initial soft inset vignette.
@@ -409,10 +417,10 @@ func borderWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 					procShowWindow.Call(ov.pillHwnd, swShowNoAct)
 					procSetWindowPos.Call(ov.pillHwnd, hwndTopmost, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoActivate|swpShowWindow)
 				}
-				procSetTimer.Call(hwnd, timerPulseID, 55, 0)
+				procSetTimer.Call(hwnd, timerPulseID, 75, 0)
 			}
 			if ov.pillHwnd != 0 {
-				procInvalidateRect.Call(ov.pillHwnd, 0, 1)
+				ov.renderPill()
 			}
 			// Reset idle auto-hide timer on every tool call.
 			procSetTimer.Call(hwnd, timerIdleID, uintptr(ov.idleMs), 0)
@@ -433,13 +441,16 @@ func borderWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 			case timerPulseID:
 				ov.mu.Lock()
 				vis := ov.visible
-				ov.phase += 0.11
+				ov.phase += 0.14
 				ph := ov.phase
 				ov.mu.Unlock()
 				if vis {
 					// Smooth breathing inset vignette opacity between 155 and 235.
 					alpha := byte(195 + 40*math.Sin(ph))
-					ov.updateBorderAlpha(alpha)
+					ov.renderBorder(alpha)
+					if ov.pillHwnd != 0 {
+						ov.renderPill()
+					}
 				}
 			}
 		}
@@ -467,6 +478,9 @@ func borderWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 }
 
 func pillWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
+	if msg == wmEraseBkgnd {
+		return 1
+	}
 	if msg == wmPaint {
 		activeOverlayMu.RLock()
 		ov := activeOverlay
@@ -496,20 +510,19 @@ func (o *winOverlay) hideNow() {
 	}
 }
 
-// renderBorder builds a 32-bit premultiplied BGRA DIB with a soft inset vignette fading inward
-// from all 4 screen edges and commits it with UpdateLayeredWindow.
+// renderBorder builds a 32-bit premultiplied BGRA DIB with flowing, organic Google Gemini
+// aurora waves (non-linear peaks/valleys + orbiting neon blue/cyan/white light trails)
+// around all 4 screen edges and commits it with UpdateLayeredWindow.
 func (o *winOverlay) renderBorder(constAlpha byte) {
 	w, h := o.screenW, o.screenH
 	if w <= 0 || h <= 0 {
 		return
 	}
-	glow := o.thickness * 4
-	if glow < 28 {
-		glow = 28
-	}
-	if glow > 56 {
-		glow = 56
-	}
+	const maxGlow = 42
+
+	o.mu.RLock()
+	ph := o.phase
+	o.mu.RUnlock()
 
 	screenDC, _, _ := procGetDC.Call(0)
 	if screenDC == 0 {
@@ -547,63 +560,138 @@ func (o *winOverlay) renderBorder(constAlpha byte) {
 	oldObj, _, _ := procSelectObject.Call(memDC, hBmp)
 	defer procSelectObject.Call(memDC, oldObj)
 
-	pix := make([]byte, w*h*4)
-	gf := float64(glow)
+	if len(o.pixBuf) != w*h*4 {
+		o.pixBuf = make([]byte, w*h*4)
+	}
+	pix := o.pixBuf
+
+	// Precompute organic traveling wave depths along X (top/bottom) and Y (left/right)
+	// so the inner contour forms living peaks & valleys instead of a straight rectangle.
+	if len(o.topGlow) != w {
+		o.topGlow = make([]float64, w)
+		o.botGlow = make([]float64, w)
+	}
+	if len(o.leftGlow) != h {
+		o.leftGlow = make([]float64, h)
+		o.rightGlow = make([]float64, h)
+	}
+	topGlow, botGlow := o.topGlow, o.botGlow
+	for x := 0; x < w; x++ {
+		xf := float64(x)
+		wt := 0.5 + 0.30*math.Sin(xf*0.0058-ph*1.35) + 0.20*math.Sin(xf*0.0135+ph*0.85)
+		wb := 0.5 + 0.30*math.Sin(xf*0.0062+ph*1.25) + 0.20*math.Sin(xf*0.0128-ph*0.95)
+		topGlow[x] = 10.0 + 30.0*wt
+		botGlow[x] = 10.0 + 30.0*wb
+	}
+	leftGlow, rightGlow := o.leftGlow, o.rightGlow
+	for y := 0; y < h; y++ {
+		yf := float64(y)
+		wl := 0.5 + 0.30*math.Sin(yf*0.0078+ph*1.20) + 0.20*math.Sin(yf*0.0165-ph*0.90)
+		wr := 0.5 + 0.30*math.Sin(yf*0.0082-ph*1.30) + 0.20*math.Sin(yf*0.0155+ph*0.80)
+		leftGlow[y] = 10.0 + 30.0*wl
+		rightGlow[y] = 10.0 + 30.0*wr
+	}
+
+	halfW := float64(w) * 0.5
+	halfH := float64(h) * 0.5
 
 	paintPixel := func(x, y int) {
-		dx := min(x, w-1-x)
-		dy := min(y, h-1-y)
-		if dx >= glow && dy >= glow {
+		idx := (y*w + x) * 4
+
+		// Distance to each edge scaled by its local organic wave depth.
+		var fy, fx float64
+		if y < maxGlow {
+			g := topGlow[x]
+			if float64(y) < g {
+				t := 1.0 - float64(y)/g
+				fy = t * t * (0.45 + 0.55*t)
+			}
+		} else if y >= h-maxGlow {
+			dy := float64(h - 1 - y)
+			g := botGlow[x]
+			if dy < g {
+				t := 1.0 - dy/g
+				fy = t * t * (0.45 + 0.55*t)
+			}
+		}
+		if x < maxGlow {
+			g := leftGlow[y]
+			if float64(x) < g {
+				t := 1.0 - float64(x)/g
+				fx = t * t * (0.45 + 0.55*t)
+			}
+		} else if x >= w-maxGlow {
+			dx := float64(w - 1 - x)
+			g := rightGlow[y]
+			if dx < g {
+				t := 1.0 - dx/g
+				fx = t * t * (0.45 + 0.55*t)
+			}
+		}
+
+		falloff := math.Min(1.0, fx+fy-fx*fy*0.35)
+		if falloff <= 0.005 {
+			pix[idx+0] = 0
+			pix[idx+1] = 0
+			pix[idx+2] = 0
+			pix[idx+3] = 0
 			return
 		}
-		// Smooth inset vignette falloff from both axes combined cleanly at corners.
-		var fx, fy float64
-		if dx < glow {
-			t := 1.0 - float64(dx)/gf
-			fx = math.Pow(t, 2.35)
+
+		// Seamless perimeter angle for orbiting Gemini neon trails & blue-cyan-indigo gradient.
+		ang := math.Atan2(float64(y)-halfH, float64(x)-halfW)
+
+		// Two fast neon comet trails orbiting in opposite directions.
+		c1 := 0.5 + 0.5*math.Cos(ang-ph*0.95)
+		c1 = c1 * c1 * c1 * c1 * c1 * c1 // c1^6
+		c2 := 0.5 + 0.5*math.Cos(ang+2.7+ph*0.70)
+		c2 = c2 * c2 * c2 * c2 * c2 * c2 * c2 * c2 // c2^8
+		neon := c1*0.90 + c2*0.75
+
+		// Gemini palette: Deep Google Blue (#1A73E8) <-> Electric Cyan (#38BDF8) <-> Soft Indigo (#6366F1)
+		m1 := 0.5 + 0.5*math.Sin(ang*2.0-ph*0.80)
+		m2 := 0.5 + 0.5*math.Cos(ang*3.0+ph*0.55)
+		r := 26.0*(1-m1) + 56.0*m1 + 45.0*m2*(1-m1)
+		g := 115.0*(1-m1) + 195.0*m1 + 20.0*m2
+		b := 238.0 + 17.0*m1
+
+		// Crisp white-cyan neon core along the traveling light trails & bright outer crest.
+		whiteMix := neon*0.58 + falloff*falloff*falloff*0.42
+		if whiteMix > 0.85 {
+			whiteMix = 0.85
 		}
-		if dy < glow {
-			t := 1.0 - float64(dy)/gf
-			fy = math.Pow(t, 2.35)
-		}
-		// Screen-blend the horizontal and vertical vignette falloffs so corners stay silky without creases.
-		falloff := 1.0 - (1.0-fx)*(1.0-fy)
-		// Cap max inset alpha (~0.62) with a crisp 2px inner hairline rim so it looks refined, not heavy.
-		alpha := falloff * 0.62
-		if dx <= 1 || dy <= 1 {
-			alpha = math.Max(alpha, 0.85)
+		r = r*(1-whiteMix) + 242.0*whiteMix
+		g = g*(1-whiteMix) + 249.0*whiteMix
+		b = b*(1-whiteMix) + 255.0*whiteMix
+
+		alpha := falloff * (0.58 + 0.42*neon)
+		if alpha > 0.96 {
+			alpha = 0.96
 		}
 
-		// Clean cobalt-to-sky perimeter gradient.
-		mix := (float64(x)/float64(w) + float64(y)/float64(h)) * 0.5
-		r := float64(o.baseR)*(1-mix) + float64(o.accentR)*mix
-		g := float64(o.baseG)*(1-mix) + float64(o.accentG)*mix
-		b := float64(o.baseB)*(1-mix) + float64(o.accentB)*mix
-
-		aByte := uint8(math.Min(255, alpha*255))
-		idx := (y*w + x) * 4
+		aByte := uint8(alpha * 255.0)
 		pix[idx+0] = uint8(b * alpha)
 		pix[idx+1] = uint8(g * alpha)
 		pix[idx+2] = uint8(r * alpha)
 		pix[idx+3] = aByte
 	}
 
-	// Only iterate over the 4 inset edge bands (fast: < 2ms, skips transparent interior).
-	for y := 0; y < glow && y < h; y++ {
+	// Only iterate over the 4 outer wave bands (skips ~90% transparent interior).
+	for y := 0; y < maxGlow && y < h; y++ {
 		for x := 0; x < w; x++ {
 			paintPixel(x, y)
 		}
 	}
-	for y := max(glow, h-glow); y < h; y++ {
+	for y := max(maxGlow, h-maxGlow); y < h; y++ {
 		for x := 0; x < w; x++ {
 			paintPixel(x, y)
 		}
 	}
-	for y := glow; y < h-glow; y++ {
-		for x := 0; x < glow && x < w; x++ {
+	for y := maxGlow; y < h-maxGlow; y++ {
+		for x := 0; x < maxGlow && x < w; x++ {
 			paintPixel(x, y)
 		}
-		for x := max(glow, w-glow); x < w; x++ {
+		for x := max(maxGlow, w-maxGlow); x < w; x++ {
 			paintPixel(x, y)
 		}
 	}
@@ -630,7 +718,6 @@ func (o *winOverlay) renderBorder(constAlpha byte) {
 		ulwAlpha,
 	)
 }
-
 func (o *winOverlay) updateBorderAlpha(alpha byte) {
 	blend := blendFunction{
 		BlendOp:             acSrcOver,
@@ -646,55 +733,278 @@ func (o *winOverlay) updateBorderAlpha(alpha byte) {
 }
 
 func (o *winOverlay) paintPill(hdc uintptr) {
-	const pillW, pillH = 284, 30
-	// Minimal matte obsidian pill (#111114) with subtle 1px neutral hairline border (#2A2A32).
-	bgBrush, _, _ := procCreateSolidBrush.Call(rgb(17, 17, 20))
-	defer procDeleteObject.Call(bgBrush)
-	borderPen, _, _ := procCreatePen.Call(psSolid, 1, rgb(42, 42, 50))
-	defer procDeleteObject.Call(borderPen)
+	// Rendered via UpdateLayeredWindow in renderPill().
+}
 
-	oldBrush, _, _ := procSelectObject.Call(hdc, bgBrush)
-	oldPen, _, _ := procSelectObject.Call(hdc, borderPen)
-	procRoundRect.Call(hdc, 0, 0, pillW, pillH, 15, 15)
-	procSelectObject.Call(hdc, oldBrush)
-	procSelectObject.Call(hdc, oldPen)
+// sdRoundedBox returns the signed distance from point (px, py) to a centered rounded box
+// with half-extents (bx, by) and corner radius r. Negative = inside, positive = outside.
+func sdRoundedBox(px, py, bx, by, r float64) float64 {
+	qx := math.Abs(px) - bx + r
+	qy := math.Abs(py) - by + r
+	mx := math.Max(qx, 0)
+	my := math.Max(qy, 0)
+	return math.Sqrt(mx*mx+my*my) + math.Min(math.Max(qx, qy), 0) - r
+}
 
-	// Crisp vibrant cobalt-blue status dot (#1D6BF3).
-	dotBrush, _, _ := procCreateSolidBrush.Call(rgb(29, 107, 243))
-	defer procDeleteObject.Call(dotBrush)
-	dotPen, _, _ := procCreatePen.Call(psSolid, 1, rgb(29, 107, 243))
-	defer procDeleteObject.Call(dotPen)
-	ob2, _, _ := procSelectObject.Call(hdc, dotBrush)
-	op2, _, _ := procSelectObject.Call(hdc, dotPen)
-	procEllipse.Call(hdc, 12, 11, 20, 19)
-	procSelectObject.Call(hdc, ob2)
-	procSelectObject.Call(hdc, op2)
+func clamp01(v float64) float64 {
+	if v < 0 {
+		return 0
+	}
+	if v > 1 {
+		return 1
+	}
+	return v
+}
 
-	// Crisp Segoe UI Semibold text.
+// renderPill renders a true anti-aliased Google Gemini floating glass pill with:
+// - Soft outer blue aura shadow (per-pixel alpha, zero jagged edges)
+// - Orbiting Gemini blue-cyan-indigo neon border
+// - Exact official 4-point Gemini astroid sparkle logo (subpixel anti-aliased)
+// - Gliding bottom shimmer bar + crisp Segoe UI typography
+func (o *winOverlay) renderPill() {
+	if o.pillHwnd == 0 {
+		return
+	}
+	const w, h = 384, 56
+	const pad = 8.0
+	const halfW, halfH = float64(w) * 0.5, float64(h) * 0.5
+	const boxHalfW, boxHalfH = (float64(w)-pad*2)*0.5, (float64(h)-pad*2)*0.5 // 184 x 20 -> 368x40 pill
+	const radius = 20.0
+
+	o.mu.RLock()
+	txt := o.label
+	ph := o.phase
+	o.mu.RUnlock()
+
+	screenDC, _, _ := procGetDC.Call(0)
+	if screenDC == 0 {
+		return
+	}
+	defer procReleaseDC.Call(0, screenDC)
+
+	memDC, _, _ := procCreateCompatibleDC.Call(screenDC)
+	if memDC == 0 {
+		return
+	}
+	defer procDeleteDC.Call(memDC)
+
+	var bi bitmapInfo
+	bi.Header.Size = uint32(unsafe.Sizeof(bi.Header))
+	bi.Header.Width = int32(w)
+	bi.Header.Height = -int32(h) // top-down
+	bi.Header.Planes = 1
+	bi.Header.BitCount = 32
+	bi.Header.Compression = biRGB
+
+	var bitsPtr uintptr
+	hBmp, _, _ := procCreateDIBSection.Call(
+		memDC,
+		uintptr(unsafe.Pointer(&bi)),
+		dibRGBColors,
+		uintptr(unsafe.Pointer(&bitsPtr)),
+		0, 0,
+	)
+	if hBmp == 0 || bitsPtr == 0 {
+		return
+	}
+	defer procDeleteObject.Call(hBmp)
+
+	oldObj, _, _ := procSelectObject.Call(memDC, hBmp)
+	defer procSelectObject.Call(memDC, oldObj)
+
+	if len(o.pillBuf) != w*h*4 {
+		o.pillBuf = make([]byte, w*h*4)
+	}
+	pix := o.pillBuf
+
+	wave := 0.5 + 0.5*math.Sin(ph*1.1)
+	// Exact Gemini 4-point astroid star center inside the left side of the pill
+	starCX := pad + 22.0
+	starCY := halfH
+	starR := 9.2 + 1.1*wave
+	sweepX := pad + 24.0 + math.Mod(ph*34.0, float64(w)-pad*2-48.0)
+
+	for y := 0; y < h; y++ {
+		py := float64(y) + 0.5 - halfH
+		for x := 0; x < w; x++ {
+			px := float64(x) + 0.5 - halfW
+			idx := (y*w + x) * 4
+
+			d := sdRoundedBox(px, py, boxHalfW, boxHalfH, radius)
+
+			// 1. Outside pill: soft blue-dark outer aura glow & shadow
+			if d > 0.75 {
+				glowT := clamp01(1.0 - d/pad)
+				glowA := glowT * glowT * 0.42
+				ang := math.Atan2(py, px)
+				orb := math.Pow(0.5+0.5*math.Cos(ang-ph*1.35), 4.0)
+				r := 32.0 + 55.0*orb
+				g := 118.0 + 95.0*orb
+				b := 248.0
+				a := glowA * (0.55 + 0.45*orb)
+				pix[idx+0] = uint8(b * a)
+				pix[idx+1] = uint8(g * a)
+				pix[idx+2] = uint8(r * a)
+				pix[idx+3] = uint8(a * 255.0)
+				continue
+			}
+
+			// Anti-aliased outer edge coverage (0..1)
+			cov := clamp01(0.5 - d)
+
+			// Base frosted dark Google glass (#0B101D -> #121A2E subtle vertical sheen)
+			vy := clamp01((py + boxHalfH) / (2.0 * boxHalfH))
+			r := 13.0 + 7.0*(1.0-vy)
+			g := 18.0 + 10.0*(1.0-vy)
+			b := 31.0 + 16.0*(1.0-vy)
+			alpha := 0.93 * cov
+
+			// Subtle top glass specular highlight
+			if vy < 0.35 && d < -1.5 {
+				sheen := (1.0 - vy/0.35) * 0.08
+				r += 140.0 * sheen
+				g += 185.0 * sheen
+				b += 255.0 * sheen
+			}
+
+			// 2. Animated orbiting Gemini neon border (1.6px smooth anti-aliased ring)
+			borderDist := math.Abs(d + 0.9)
+			if borderDist < 1.8 {
+				bCov := clamp01(1.0 - borderDist/1.5)
+				ang := math.Atan2(py, px)
+				comet := math.Pow(0.5+0.5*math.Cos(ang-ph*1.35), 5.0)
+				m := 0.5 + 0.5*math.Sin(ang*2.0-ph*0.9)
+				br := 42.0*(1-m) + 65.0*m + 175.0*comet
+				bg := 135.0*(1-m) + 205.0*m + 50.0*comet
+				bb := 248.0 + 7.0*comet
+				if br > 255 {
+					br = 255
+				}
+				if bg > 255 {
+					bg = 255
+				}
+				if bb > 255 {
+					bb = 255
+				}
+				mixB := bCov * (0.65 + 0.35*comet)
+				r = r*(1-mixB) + br*mixB
+				g = g*(1-mixB) + bg*mixB
+				b = b*(1-mixB) + bb*mixB
+				if alpha < mixB*cov {
+					alpha = mixB * cov
+				}
+			}
+
+			// 3. Soft gliding bottom shimmer energy ribbon
+			distBottom := (boxHalfH - py)
+			if distBottom >= 0.5 && distBottom <= 4.0 && d < -1.0 {
+				dxS := math.Abs(float64(x) - sweepX)
+				if dxS < 68.0 {
+					sx := 1.0 - dxS/68.0
+					sy := 1.0 - math.Abs(distBottom-2.0)/2.0
+					sh := sx * sx * clamp01(sy) * 0.85
+					r = r*(1-sh) + 120.0*sh
+					g = g*(1-sh) + 218.0*sh
+					b = b*(1-sh) + 255.0*sh
+				}
+			}
+
+			// 4. Official 4-point Gemini Astroid Sparkle Logo (curved concave star, subpixel AA)
+			sx := float64(x) + 0.5 - starCX
+			sy := float64(y) + 0.5 - starCY
+			sDist := math.Sqrt(sx*sx + sy*sy)
+			if sDist < 18.0 {
+				// Radial blue-cyan halo behind the star
+				halo := clamp01(1.0 - sDist/16.0)
+				halo = halo * halo * (0.38 + 0.16*wave)
+				r = r*(1-halo) + 56.0*halo
+				g = g*(1-halo) + 165.0*halo
+				b = b*(1-halo) + 255.0*halo
+
+				// Exact astroid implicit curve: (|x|/R)^0.62 + (|y|/R)^0.62 <= 1.0
+				ax := math.Abs(sx) / starR
+				ay := math.Abs(sy) / starR
+				ast := math.Pow(ax, 0.62) + math.Pow(ay, 0.62)
+				if ast < 1.18 {
+					starCov := clamp01((1.06 - ast) / 0.16)
+					// Diagonal Gemini gradient across the sparkle (Blue -> Cyan -> Soft Violet + White core)
+					gm := clamp01((sx + sy)/(2.0*starR) + 0.5)
+					core := clamp01(1.0 - sDist/(starR*0.55))
+					sr := 66.0*(1-gm) + 142.0*gm
+					sg := 165.0*(1-gm) + 120.0*gm + 65.0*(1-math.Abs(gm-0.5)*2.0)
+					sb := 255.0
+					sr = sr*(1-core*0.75) + 245.0*(core*0.75)
+					sg = sg*(1-core*0.75) + 251.0*(core*0.75)
+					sb = sb*(1-core*0.75) + 255.0*(core*0.75)
+
+					r = r*(1-starCov) + sr*starCov
+					g = g*(1-starCov) + sg*starCov
+					b = b*(1-starCov) + sb*starCov
+				}
+			}
+
+			aByte := uint8(clamp01(alpha) * 255.0)
+			pix[idx+0] = uint8(clamp01(b/255.0) * float64(aByte))
+			pix[idx+1] = uint8(clamp01(g/255.0) * float64(aByte))
+			pix[idx+2] = uint8(clamp01(r/255.0) * float64(aByte))
+			pix[idx+3] = aByte
+		}
+	}
+
+	procRtlMoveMemory.Call(bitsPtr, uintptr(unsafe.Pointer(&pix[0])), uintptr(len(pix)))
+
+	// Draw crisp Segoe UI Semibold text directly onto the premultiplied DIB,
+	// then restore alpha=245 on touched text pixels so GDI's zero-alpha write doesn't punch holes.
 	fontFace, _ := windows.UTF16PtrFromString("Segoe UI")
 	hFont, _, _ := procCreateFontW.Call(
-		uintptr(^uint32(13)+1), // -14px height
-		0, 0, 0, fwSemiBold, 0, 0, 0, 0, 0, 0, 5, 0,
+		uintptr(^uint32(14)+1), // -15px crisp height
+		0, 0, 0, fwSemiBold, 0, 0, 0, 0, 0, 0, 4, 0, // 4 = ANTIALIASED_QUALITY (clean on transparent DIB)
 		uintptr(unsafe.Pointer(fontFace)),
 	)
 	if hFont != 0 {
 		defer procDeleteObject.Call(hFont)
-		oldFont, _, _ := procSelectObject.Call(hdc, hFont)
-		defer procSelectObject.Call(hdc, oldFont)
+		oldFont, _, _ := procSelectObject.Call(memDC, hFont)
+		defer procSelectObject.Call(memDC, oldFont)
 	}
 
-	procSetBkMode.Call(hdc, transparentMode)
-	procSetTextColor.Call(hdc, rgb(244, 244, 246))
+	procSetBkMode.Call(memDC, transparentMode)
+	procSetTextColor.Call(memDC, rgb(242, 247, 255))
 
-	o.mu.RLock()
-	txt := o.label
-	o.mu.RUnlock()
 	txtPtr, _ := windows.UTF16PtrFromString(txt)
-	rc := winRect{Left: 28, Top: 0, Right: pillW - 12, Bottom: pillH}
-	procDrawTextW.Call(hdc, uintptr(unsafe.Pointer(txtPtr)), ^uintptr(0), uintptr(unsafe.Pointer(&rc)), dtVCenter|dtSingleLine|dtEndEllipsis)
+	rc := winRect{Left: int32(pad) + 42, Top: int32(pad), Right: w - int32(pad) - 16, Bottom: h - int32(pad) - 1}
+	procDrawTextW.Call(memDC, uintptr(unsafe.Pointer(txtPtr)), ^uintptr(0), uintptr(unsafe.Pointer(&rc)), dtVCenter|dtSingleLine|dtEndEllipsis)
+
+	// Fixup alpha channel on the text region (GDI DrawText sets alpha byte to 0 on pixels it paints).
+	dibSlice := unsafe.Slice((*byte)(unsafe.Pointer(bitsPtr)), w*h*4)
+	for y := int(rc.Top); y < int(rc.Bottom); y++ {
+		for x := int(rc.Left); x < int(rc.Right); x++ {
+			idx := (y*w + x) * 4
+			if dibSlice[idx+3] == 0 && (dibSlice[idx+0] > 0 || dibSlice[idx+1] > 0 || dibSlice[idx+2] > 0) {
+				dibSlice[idx+3] = 248
+			}
+		}
+	}
+
+	ptDst := winPoint{X: int32((o.screenW - w) / 2), Y: 8}
+	sz := winSize{CX: w, CY: h}
+	ptSrc := winPoint{X: 0, Y: 0}
+	blend := blendFunction{
+		BlendOp:             acSrcOver,
+		SourceConstantAlpha: 255,
+		AlphaFormat:         acSrcAlpha,
+	}
+	procUpdateLayeredWindow.Call(
+		o.pillHwnd,
+		screenDC,
+		uintptr(unsafe.Pointer(&ptDst)),
+		uintptr(unsafe.Pointer(&sz)),
+		memDC,
+		uintptr(unsafe.Pointer(&ptSrc)),
+		0,
+		uintptr(unsafe.Pointer(&blend)),
+		ulwAlpha,
+	)
 }
-
-
 func rgb(r, g, b uint8) uintptr {
 	return uintptr(uint32(r) | uint32(g)<<8 | uint32(b)<<16)
 }

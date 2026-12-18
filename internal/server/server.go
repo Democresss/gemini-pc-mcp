@@ -16,6 +16,7 @@ import (
 	"github.com/Waddah0-0/gemini-pc-mcp/internal/auth"
 	"github.com/Waddah0-0/gemini-pc-mcp/internal/policy"
 	"github.com/Waddah0-0/gemini-pc-mcp/pkg/tools"
+	"github.com/Waddah0-0/gemini-pc-mcp/pkg/tools/browser"
 	"github.com/Waddah0-0/gemini-pc-mcp/pkg/tools/fs"
 	"github.com/Waddah0-0/gemini-pc-mcp/pkg/tools/gui"
 	"github.com/Waddah0-0/gemini-pc-mcp/pkg/tools/shell"
@@ -24,7 +25,7 @@ import (
 )
 
 // Version is overridden at build time via -ldflags.
-var Version = "0.1.0-dev"
+var Version = "2.0.0-gemini-realtime"
 
 // NewMCPServer constructs the MCP server and registers all tool packs and resources.
 func NewMCPServer(deps tools.Dependencies) *mcp.Server {
@@ -57,6 +58,7 @@ func NewMCPServer(deps tools.Dependencies) *mcp.Server {
 	gui.Register(srv, deps)
 	window.Register(srv, deps)
 	system.Register(srv, deps)
+	browser.Register(srv, deps)
 	return srv
 }
 

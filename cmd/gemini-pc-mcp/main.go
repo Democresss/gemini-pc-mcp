@@ -62,7 +62,7 @@ func main() {
 }
 
 func printUsage() {
-	fmt.Print(`gemini-pc-mcp — Full-control Computer-Use MCP Server for the Gemini App & MCP Clients
+	fmt.Print(`gemini-pc-mcp â€” Full-control Computer-Use MCP Server for the Gemini App & MCP Clients
 
 Usage:
   gemini-pc-mcp <command> [flags]
@@ -77,7 +77,7 @@ Commands:
 Quickstart (Gemini Web / Mobile App):
   gemini-pc-mcp start --tunnel ngrok
 
-Quickstart (Local Stdio — Gemini CLI / Claude Desktop / Cursor):
+Quickstart (Local Stdio â€” Gemini CLI / Claude Desktop / Cursor):
   gemini-pc-mcp start --transport stdio
 `)
 }
@@ -296,7 +296,7 @@ func printBanner(cfg *config.Config, listenAddr string, authSrv *auth.Server) {
 
 	fmt.Println()
 	fmt.Printf("  gemini-pc-mcp %s is running\n", server.Version)
-	fmt.Println("  ──────────────────────────────────────────────────────────")
+	fmt.Println("  ----------------------------------------------------------")
 	fmt.Printf("  Policy Profile  : %s\n", cfg.Policy.Profile)
 	fmt.Printf("  Local Dashboard : http://%s/ui\n", listenAddr)
 	if pub != "" {
@@ -305,14 +305,14 @@ func printBanner(cfg *config.Config, listenAddr string, authSrv *auth.Server) {
 		fmt.Printf("  Local MCP URL   : http://%s/mcp (expose via HTTPS tunnel for Gemini App)\n", listenAddr)
 	}
 	if isPass {
-		fmt.Println("  Auth Gate       : Custom passphrase (from config/flag)")
+		fmt.Printf("  Pairing PIN     : %s  (fijo en config.yaml)\n", cfg.Auth.Passphrase)
 	} else {
 		fmt.Printf("  Pairing PIN     : %s  (enter on OAuth consent page)\n", pin)
 	}
 	if cfg.Policy.AuditLogPath != "" {
 		fmt.Printf("  Audit Log       : %s\n", cfg.Policy.AuditLogPath)
 	}
-	fmt.Println("  ──────────────────────────────────────────────────────────")
+	fmt.Println("  ----------------------------------------------------------")
 	if pub != "" {
 		fmt.Println("  In Gemini (gemini.google.com): Settings -> Connected Apps -> Add a custom app")
 		fmt.Printf("  Paste: %s/mcp\n", pub)
@@ -353,7 +353,7 @@ func cmdDoctor(args []string) error {
 	_ = fs.Parse(args)
 
 	fmt.Printf("gemini-pc-mcp doctor (%s/%s)\n", runtime.GOOS, runtime.GOARCH)
-	fmt.Println("────────────────────────────────────────")
+	fmt.Println("â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€")
 
 	plat := platform.New()
 	if err := plat.InitDPI(); err != nil {

@@ -86,11 +86,11 @@ func NewServer(opts Options) (*Server, error) {
 	}
 	accessTTL, err := time.ParseDuration(opts.Config.AccessTokenTTL)
 	if err != nil || accessTTL <= 0 {
-		accessTTL = 15 * time.Minute
+		accessTTL = 90 * 24 * time.Hour
 	}
 	refreshTTL, err := time.ParseDuration(opts.Config.RefreshTokenTTL)
 	if err != nil || refreshTTL <= 0 {
-		refreshTTL = 30 * 24 * time.Hour
+		refreshTTL = 365 * 24 * time.Hour
 	}
 
 	secret := strings.TrimSpace(opts.Config.Passphrase)

@@ -96,7 +96,7 @@ func (b *windowsBackend) MouseAction(_ context.Context, req MouseActionRequest) 
 			return err
 		}
 		if b.smoothMouse {
-			time.Sleep(20 * time.Millisecond)
+			time.Sleep(10 * time.Millisecond)
 		}
 		return sendMouseClick(mouseEventFLeftDown, mouseEventFLeftUp)
 	case "double_click":
@@ -104,7 +104,7 @@ func (b *windowsBackend) MouseAction(_ context.Context, req MouseActionRequest) 
 			return err
 		}
 		if b.smoothMouse {
-			time.Sleep(20 * time.Millisecond)
+			time.Sleep(10 * time.Millisecond)
 		}
 		if err := sendMouseClick(mouseEventFLeftDown, mouseEventFLeftUp); err != nil {
 			return err
@@ -116,7 +116,7 @@ func (b *windowsBackend) MouseAction(_ context.Context, req MouseActionRequest) 
 			return err
 		}
 		if b.smoothMouse {
-			time.Sleep(20 * time.Millisecond)
+			time.Sleep(10 * time.Millisecond)
 		}
 		return sendMouseClick(mouseEventFRightDown, mouseEventFRightUp)
 	case "middle_click":
@@ -124,7 +124,7 @@ func (b *windowsBackend) MouseAction(_ context.Context, req MouseActionRequest) 
 			return err
 		}
 		if b.smoothMouse {
-			time.Sleep(20 * time.Millisecond)
+			time.Sleep(10 * time.Millisecond)
 		}
 		return sendMouseClick(mouseEventFMiddleDown, mouseEventFMiddleUp)
 	case "down":
@@ -187,11 +187,11 @@ func smoothMouseMove(targetX, targetY int) error {
 		return sendMouseMove(targetX, targetY)
 	}
 	steps := int(math.Round(dist / 65.0))
-	if steps < 14 {
-		steps = 14
+	if steps < 7 {
+		steps = 7
 	}
-	if steps > 22 {
-		steps = 22
+	if steps > 11 {
+		steps = 11
 	}
 	for i := 1; i <= steps; i++ {
 		t := easeInOutCubic(float64(i) / float64(steps))
@@ -200,7 +200,7 @@ func smoothMouseMove(targetX, targetY int) error {
 		if err := sendMouseMove(ix, iy); err != nil {
 			return err
 		}
-		time.Sleep(9 * time.Millisecond)
+		time.Sleep(5 * time.Millisecond)
 	}
 	return nil
 }

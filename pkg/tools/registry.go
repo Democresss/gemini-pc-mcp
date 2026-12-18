@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -74,14 +76,116 @@ func (r *Registry) invoke(ctx context.Context, name string, args map[string]any,
 	return res, true, err
 }
 
+// guiSeqMu serializes all GUI/browser tool calls so parallel client calls never race.
+var guiSeqMu sync.Mutex
+
+// IsActiveInputTool reports whether a tool moves the cursor, sends keystrokes, or steals window focus.
+func IsActiveInputTool(name string) bool {
+	switch name {
+	case "mouse_action", "keyboard_action", "gui_batch", "ui_click", "chat_send_verify", "browser_switch_tab", "browser_navigate":
+		return true
+	default:
+		return false
+	}
+}
+
 // IsGUITool reports whether a tool performs active screen/GUI computer use.
 func IsGUITool(name string) bool {
 	switch name {
 	case "screen_capture", "mouse_action", "keyboard_action", "gui_batch",
-		"ui_inspect", "ui_click", "window_manage", "app_launch":
+		"ui_inspect", "ui_click", "ui_watch", "chat_send_verify", "window_manage", "app_launch", "browser_tabs", "browser_switch_tab", "page_read", "browser_navigate":
 		return true
 	default:
 		return false
+	}
+}
+
+func truncLabel(s string, max int) string {
+	s = strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(s, "\r", " "), "\n", " "))
+	if len(s) <= max {
+		return s
+	}
+	if max <= 3 {
+		return s[:max]
+	}
+	return s[:max-3] + "..."
+}
+
+func detailedActivityLabel(tool *mcp.Tool, argsJSON string) string {
+	var m map[string]any
+	_ = json.Unmarshal([]byte(argsJSON), &m)
+	str := func(k string) string {
+		if v, ok := m[k].(string); ok {
+			return strings.TrimSpace(v)
+		}
+		return ""
+	}
+	switch tool.Name {
+	case "shell_exec":
+		return "Gemini · Ejecutando comando"
+	case "shell_session_start", "shell_session_send", "shell_session_close":
+		return "Gemini · Terminal interactiva"
+	case "fs_read":
+		if p := str("path"); p != "" {
+			return "Gemini · Leyendo " + filepath.Base(p)
+		}
+		return "Gemini · Leyendo archivo"
+	case "fs_write":
+		if p := str("path"); p != "" {
+			return "Gemini · Guardando " + filepath.Base(p)
+		}
+		return "Gemini · Guardando archivo"
+	case "fs_edit":
+		if p := str("path"); p != "" {
+			return "Gemini · Editando " + filepath.Base(p)
+		}
+		return "Gemini · Editando archivo"
+	case "fs_list", "fs_search":
+		return "Gemini · Buscando archivos"
+	case "fs_manage":
+		return "Gemini · Organizando archivos"
+	case "browser_tabs":
+		return "Gemini · Revisando pestañas"
+	case "browser_switch_tab":
+		if t := str("title_contains"); t != "" {
+			return "Gemini · Pestaña: " + truncLabel(t, 22)
+		}
+		return "Gemini · Cambiando pestaña"
+	case "page_read":
+		return "Gemini · Leyendo página"
+	case "ui_watch":
+		return "Gemini · Observando cambios en vivo"
+	case "chat_send_verify":
+		return "Gemini · Enviando y verificando chat"
+	case "browser_cdp_tabs", "browser_cdp_eval":
+		return "Gemini · Segundo plano (CDP)"
+	case "project_map", "code_outline", "git_summary":
+		return "Gemini · Analizando código local"
+	case "browser_navigate":
+		return "Gemini · Abriendo página"
+	case "ui_click":
+		return "Gemini · Haciendo clic"
+	case "gui_batch":
+		if arr, ok := m["actions"].([]any); ok {
+			return fmt.Sprintf("Gemini · Automatizando (%d pasos)", len(arr))
+		}
+		return "Gemini · Automatizando interfaz"
+	case "window_list", "window_manage":
+		return "Gemini · Gestionando ventanas"
+	case "app_launch":
+		return "Gemini · Abriendo aplicación"
+	case "screen_capture":
+		return "Gemini · Viendo pantalla"
+	case "ui_inspect":
+		return "Gemini · Analizando ventana"
+	case "keyboard_action":
+		return "Gemini · Escribiendo"
+	case "mouse_action":
+		return "Gemini · Moviendo cursor"
+	case "system_info":
+		return "Gemini · Revisando sistema"
+	default:
+		return "Gemini · Trabajando"
 	}
 }
 
@@ -109,6 +213,14 @@ func activityLabel(tool *mcp.Tool) string {
 		return "Gemini · Checking windows"
 	case "window_manage":
 		return "Gemini · Managing window"
+	case "browser_tabs":
+		return "Gemini - Listing browser tabs"
+	case "browser_switch_tab":
+		return "Gemini - Switching browser tab"
+	case "page_read":
+		return "Gemini - Reading page (no screenshot)"
+	case "browser_navigate":
+		return "Gemini - Navigating browser"
 	case "app_launch":
 		return "Gemini · Opening app"
 	case "shell_exec":
@@ -237,11 +349,30 @@ func Register[In, Out any](
 			return nil, err
 		}
 
+		if IsGUITool(tool.Name) {
+			guiSeqMu.Lock()
+			defer guiSeqMu.Unlock()
+			if IsActiveInputTool(tool.Name) {
+				if waited, stillActive := platform.WaitForUserIdle(ctx, 1200, 3500); waited > 0 {
+					fmt.Printf("[%s] [IDLE-GUARD] Esperó %dms a usuario (activo=%v) antes de %s\n", time.Now().Format("15:04:05"), waited, stillActive, tool.Name)
+				}
+			}
+		}
+
+		lbl := detailedActivityLabel(tool, argsSummary)
 		if deps.OnActivity != nil {
-			deps.OnActivity(tool.Name, activityLabel(tool))
+			fmt.Printf("[%s] [INICIO] %s\n", time.Now().Format("15:04:05"), lbl)
+			deps.OnActivity(tool.Name, lbl)
 		}
 
 		out, err := handler(ctx, input)
+		if deps.OnActivity != nil {
+			if err != nil {
+				fmt.Printf("[%s] [ERROR %dms] %s\n", time.Now().Format("15:04:05"), time.Since(start).Milliseconds(), lbl)
+			} else {
+				fmt.Printf("[%s] [OK %dms] %s\n", time.Now().Format("15:04:05"), time.Since(start).Milliseconds(), lbl)
+			}
+		}
 		ev := policy.AuditEvent{
 			ClientID:   clientID,
 			Transport:  deps.Transport,
@@ -311,11 +442,30 @@ func RegisterRaw[In any](
 			return nil, err
 		}
 
+		if IsGUITool(tool.Name) {
+			guiSeqMu.Lock()
+			defer guiSeqMu.Unlock()
+			if IsActiveInputTool(tool.Name) {
+				if waited, stillActive := platform.WaitForUserIdle(ctx, 1200, 3500); waited > 0 {
+					fmt.Printf("[%s] [IDLE-GUARD] Esperó %dms a usuario (activo=%v) antes de %s\n", time.Now().Format("15:04:05"), waited, stillActive, tool.Name)
+				}
+			}
+		}
+
+		lbl := detailedActivityLabel(tool, argsSummary)
 		if deps.OnActivity != nil {
-			deps.OnActivity(tool.Name, activityLabel(tool))
+			fmt.Printf("[%s] [INICIO] %s\n", time.Now().Format("15:04:05"), lbl)
+			deps.OnActivity(tool.Name, lbl)
 		}
 
 		res, err := handler(ctx, input)
+		if deps.OnActivity != nil {
+			if err != nil {
+				fmt.Printf("[%s] [ERROR %dms] %s\n", time.Now().Format("15:04:05"), time.Since(start).Milliseconds(), lbl)
+			} else {
+				fmt.Printf("[%s] [OK %dms] %s\n", time.Now().Format("15:04:05"), time.Since(start).Milliseconds(), lbl)
+			}
+		}
 		ev := policy.AuditEvent{
 			ClientID:   clientID,
 			Transport:  deps.Transport,

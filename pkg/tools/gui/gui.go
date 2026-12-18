@@ -118,7 +118,30 @@ func registerScreenCapture(srv *mcp.Server, deps tools.Dependencies, state *capt
 		}
 		state.set(res)
 
-		metaBytes, _ := json.Marshal(res)
+		wt, wh, wp := activeWindowSnapshot(ctx, deps.Platform)
+		metaMap := map[string]any{
+			"image_width":          res.ImageWidth,
+			"image_height":         res.ImageHeight,
+			"origin_x":             res.OriginX,
+			"origin_y":             res.OriginY,
+			"scale_x":              res.ScaleX,
+			"scale_y":              res.ScaleY,
+			"active_window_title":  wt,
+			"active_window_handle": wh,
+			"active_process":       wp,
+		}
+		if ocrRes, oerr := platform.OCRImageBytes(ctx, res.JPEG, res.OriginX, res.OriginY, res.ScaleX, res.ScaleY); oerr == nil {
+			metaMap["theme"] = ocrRes.Theme
+			var vis []string
+			for i, l := range ocrRes.Lines {
+				if i >= 80 {
+					break
+				}
+				vis = append(vis, fmt.Sprintf("[%s @ %d,%d] %s", l.Region, l.X, l.Y, l.Text))
+			}
+			metaMap["visual_map"] = vis
+		}
+		metaBytes, _ := json.Marshal(metaMap)
 		return &mcp.CallToolResult{
 			Content: []mcp.Content{
 				&mcp.ImageContent{
@@ -144,11 +167,25 @@ type mouseActionInput struct {
 	CoordSpace string `json:"coord_space,omitempty" jsonschema:"Coordinate space: physical (default, matches ui_inspect) or screenshot (auto-mapped from last screen_capture)"`
 }
 
+func activeWindowSnapshot(ctx context.Context, plat platform.Platform) (title string, handle uint64, proc string) {
+	if wins, err := plat.ListWindows(ctx, ""); err == nil {
+		for _, w := range wins {
+			if w.Active {
+				return w.Title, w.Handle, w.Process
+			}
+		}
+	}
+	return "", 0, ""
+}
+
 type mouseActionOutput struct {
-	Action    string `json:"action"`
-	PhysicalX int    `json:"physical_x"`
-	PhysicalY int    `json:"physical_y"`
-	Status    string `json:"status"`
+	Action             string `json:"action"`
+	PhysicalX          int    `json:"physical_x"`
+	PhysicalY          int    `json:"physical_y"`
+	Status             string `json:"status"`
+	ActiveWindowTitle  string `json:"active_window_title,omitempty"`
+	ActiveWindowHandle uint64 `json:"active_window_handle,omitempty"`
+	ActiveProcess      string `json:"active_process,omitempty"`
 }
 
 func registerMouseAction(srv *mcp.Server, deps tools.Dependencies, state *captureState) {
@@ -191,11 +228,15 @@ func registerMouseAction(srv *mcp.Server, deps tools.Dependencies, state *captur
 		if err != nil {
 			return mouseActionOutput{}, err
 		}
+		wt, wh, wp := activeWindowSnapshot(ctx, deps.Platform)
 		return mouseActionOutput{
-			Action:    in.Action,
-			PhysicalX: px,
-			PhysicalY: py,
-			Status:    "ok",
+			Action:             in.Action,
+			PhysicalX:          px,
+			PhysicalY:          py,
+			Status:             "done",
+			ActiveWindowTitle:  wt,
+			ActiveWindowHandle: wh,
+			ActiveProcess:      wp,
 		}, nil
 	})
 }
@@ -208,8 +249,11 @@ type keyboardActionInput struct {
 }
 
 type keyboardActionOutput struct {
-	Action string `json:"action"`
-	Status string `json:"status"`
+	Action             string `json:"action"`
+	Status             string `json:"status"`
+	ActiveWindowTitle  string `json:"active_window_title,omitempty"`
+	ActiveWindowHandle uint64 `json:"active_window_handle,omitempty"`
+	ActiveProcess      string `json:"active_process,omitempty"`
 }
 
 func registerKeyboardAction(srv *mcp.Server, deps tools.Dependencies) {
@@ -233,12 +277,13 @@ func registerKeyboardAction(srv *mcp.Server, deps tools.Dependencies) {
 		if err != nil {
 			return keyboardActionOutput{}, err
 		}
-		return keyboardActionOutput{Action: in.Action, Status: "ok"}, nil
+		wt, wh, wp := activeWindowSnapshot(ctx, deps.Platform)
+		return keyboardActionOutput{Action: in.Action, Status: "done", ActiveWindowTitle: wt, ActiveWindowHandle: wh, ActiveProcess: wp}, nil
 	})
 }
 
 type batchStep struct {
-	Type         string   `json:"type" jsonschema:"Step type: move, click, double_click, right_click, drag, scroll, ui_click, ui_wait, type_text, key_press, key_combo, or sleep"`
+	Type         string   `json:"type" jsonschema:"Step type: move, click, double_click, right_click, drag, scroll, ui_click, ui_wait, focus_window, type_text, paste_text, key_press, key_combo, or sleep"`
 	X            int      `json:"x,omitempty" jsonschema:"X coordinate (for mouse steps)"`
 	Y            int      `json:"y,omitempty" jsonschema:"Y coordinate (for mouse steps)"`
 	EndX         int      `json:"end_x,omitempty" jsonschema:"End X coordinate (for drag)"`
@@ -255,10 +300,11 @@ type batchStep struct {
 }
 
 type guiBatchInput struct {
-	Actions      []batchStep `json:"actions" jsonschema:"Ordered list of GUI actions to execute in one roundtrip (max 50 steps)"`
+	Actions      []batchStep `json:"actions" jsonschema:"Ordered list of GUI actions to execute in one roundtrip (max 100 steps)"`
 	StepDelayMs  int         `json:"step_delay_ms,omitempty" jsonschema:"Optional pause in milliseconds between steps (default 80, max 2000)"`
 	CaptureAfter bool        `json:"capture_after,omitempty" jsonschema:"If true, capture and return a screenshot after the batch finishes (defaults to the active window's monitor)"`
 	WindowHandle uint64      `json:"window_handle,omitempty" jsonschema:"Optional window handle to capture when capture_after=true"`
+	FocusWindowHandle uint64 `json:"focus_window_handle,omitempty" jsonschema:"Optional window handle to focus before executing batch steps (prevents clicks/typing from landing in the wrong window)"`
 	DisplayIndex *int        `json:"display_index,omitempty" jsonschema:"Optional monitor index when capture_after=true (0=primary, -1=all monitors; omit to capture the active window's monitor)"`
 	MaxWidth     int         `json:"max_width,omitempty" jsonschema:"Optional screenshot width cap when capture_after=true (default 1280)"`
 }
@@ -278,15 +324,25 @@ func registerGUIBatch(srv *mcp.Server, deps tools.Dependencies, state *captureSt
 		if len(in.Actions) == 0 {
 			return nil, errors.New("actions list must not be empty")
 		}
-		if len(in.Actions) > 50 {
-			return nil, errors.New("actions list exceeds maximum of 50 steps")
+		if len(in.Actions) > 100 {
+			return nil, errors.New("actions list exceeds maximum of 100 steps")
 		}
 		stepDelay := in.StepDelayMs
 		if stepDelay <= 0 {
-			stepDelay = 80
+			stepDelay = 35
 		}
 		if stepDelay > 2000 {
 			stepDelay = 2000
+		}
+
+		if in.FocusWindowHandle != 0 {
+			if _, err := deps.Platform.ManageWindow(ctx, platform.WindowManageRequest{
+				Action: "focus",
+				Handle: in.FocusWindowHandle,
+			}); err != nil {
+				return nil, fmt.Errorf("focus_window_handle %d: %w", in.FocusWindowHandle, err)
+			}
+			time.Sleep(25 * time.Millisecond)
 		}
 
 		for idx, step := range in.Actions {
@@ -382,6 +438,32 @@ func registerGUIBatch(srv *mcp.Server, deps tools.Dependencies, state *captureSt
 				if !found {
 					return nil, fmt.Errorf("step %d (ui_wait %q): timed out after %dms waiting for element", idx+1, step.Name, timeoutMs)
 				}
+			case "focus_window":
+				if deps.OnActivity != nil {
+					deps.OnActivity("gui_batch", fmt.Sprintf("Gemini - Step %d/%d (focus_window)", idx+1, len(in.Actions)))
+				}
+				if _, err := deps.Platform.ManageWindow(ctx, platform.WindowManageRequest{
+					Action:        "focus",
+					Handle:        step.WindowHandle,
+					TitleContains: step.Name,
+				}); err != nil {
+					return nil, fmt.Errorf("step %d (focus_window): %w", idx+1, err)
+				}
+				time.Sleep(25 * time.Millisecond)
+			case "paste_text":
+				if deps.OnActivity != nil {
+					deps.OnActivity("gui_batch", fmt.Sprintf("Gemini - Step %d/%d (paste_text)", idx+1, len(in.Actions)))
+				}
+				if err := deps.Platform.ClipboardSet(ctx, step.Text); err != nil {
+					return nil, fmt.Errorf("step %d (paste_text clipboard): %w", idx+1, err)
+				}
+				time.Sleep(25 * time.Millisecond)
+				if err := deps.Platform.KeyboardAction(ctx, platform.KeyboardActionRequest{
+					Action: "key_combo",
+					Keys:   []string{"ctrl", "v"},
+				}); err != nil {
+					return nil, fmt.Errorf("step %d (paste_text ctrl+v): %w", idx+1, err)
+				}
 			case "type_text", "key_press", "key_combo", "key_down", "key_up":
 				if deps.OnActivity != nil {
 					deps.OnActivity("gui_batch", fmt.Sprintf("Gemini · Step %d/%d (%s)", idx+1, len(in.Actions), kind))
@@ -403,14 +485,34 @@ func registerGUIBatch(srv *mcp.Server, deps tools.Dependencies, state *captureSt
 			}
 		}
 
+		lastAction := ""
+		if len(in.Actions) > 0 {
+			lastAction = strings.ToLower(strings.TrimSpace(in.Actions[len(in.Actions)-1].Type))
+		}
 		summary := map[string]any{
 			"steps_executed": len(in.Actions),
-			"status":         "ok",
+			"status":         "done",
+			"last_action":    lastAction,
+		}
+		if wins, werr := deps.Platform.ListWindows(ctx, ""); werr == nil {
+			for _, w := range wins {
+				if w.Active {
+					summary["active_window_title"] = w.Title
+					summary["active_window_handle"] = w.Handle
+					summary["active_process"] = w.Process
+					if in.FocusWindowHandle != 0 {
+						summary["focus_preserved"] = (w.Handle == in.FocusWindowHandle)
+					} else {
+						summary["focus_preserved"] = true
+					}
+					break
+				}
+			}
 		}
 		var content []mcp.Content
 
 		if in.CaptureAfter {
-			time.Sleep(120 * time.Millisecond)
+			time.Sleep(60 * time.Millisecond)
 			displayIdx := -2 // Active foreground window's monitor by default.
 			if in.DisplayIndex != nil {
 				displayIdx = *in.DisplayIndex
@@ -490,9 +592,12 @@ type uiClickInput struct {
 }
 
 type uiClickOutput struct {
-	Element platform.UIElement `json:"element"`
-	Action  string             `json:"action"`
-	Status  string             `json:"status"`
+	Element            platform.UIElement `json:"element"`
+	Action             string             `json:"action"`
+	Status             string             `json:"status"`
+	ActiveWindowTitle  string             `json:"active_window_title,omitempty"`
+	ActiveWindowHandle uint64             `json:"active_window_handle,omitempty"`
+	ActiveProcess      string             `json:"active_process,omitempty"`
 }
 
 func registerUIClick(srv *mcp.Server, deps tools.Dependencies) {
@@ -509,6 +614,13 @@ func registerUIClick(srv *mcp.Server, deps tools.Dependencies) {
 	}, func(ctx context.Context, in uiClickInput) (uiClickOutput, error) {
 		if strings.TrimSpace(in.Name) == "" {
 			return uiClickOutput{}, errors.New("name is required")
+		}
+		if in.WindowHandle != 0 {
+			_, _ = deps.Platform.ManageWindow(ctx, platform.WindowManageRequest{
+				Action: "focus",
+				Handle: in.WindowHandle,
+			})
+			time.Sleep(60 * time.Millisecond)
 		}
 		el, err := findUIElement(ctx, deps.Platform, in.WindowHandle, in.Name, in.ControlType)
 		if err != nil {
@@ -530,7 +642,8 @@ func registerUIClick(srv *mcp.Server, deps tools.Dependencies) {
 		}); err != nil {
 			return uiClickOutput{}, err
 		}
-		return uiClickOutput{Element: el, Action: act, Status: "ok"}, nil
+		wt, wh, wp := activeWindowSnapshot(ctx, deps.Platform)
+		return uiClickOutput{Element: el, Action: act, Status: "done", ActiveWindowTitle: wt, ActiveWindowHandle: wh, ActiveProcess: wp}, nil
 	})
 }
 

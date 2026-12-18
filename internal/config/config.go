@@ -133,8 +133,8 @@ func DefaultConfig() *Config {
 			Provider: "none",
 		},
 		Auth: AuthConfig{
-			AccessTokenTTL:  "15m",
-			RefreshTokenTTL: "720h",
+			AccessTokenTTL:  "2160h",
+			RefreshTokenTTL: "8760h",
 			AllowDCR:        true,
 		},
 		Policy: PolicyConfig{
@@ -145,9 +145,9 @@ func DefaultConfig() *Config {
 		},
 		UI: UIConfig{
 			OverlayEnabled:  &t,
-			OverlayMode:     "gui",
+			OverlayMode:     "all",
 			SmoothMouse:     &t,
-			BorderColor:     "#1D6BF3",
+			BorderColor:     "#4285F4",
 			BorderThickness: 10,
 			IdleHideSec:     7,
 		},
@@ -239,10 +239,10 @@ func (c *Config) applyDefaults() {
 	}
 	c.Tunnel.Provider = strings.ToLower(strings.TrimSpace(c.Tunnel.Provider))
 	if c.Auth.AccessTokenTTL == "" {
-		c.Auth.AccessTokenTTL = "15m"
+		c.Auth.AccessTokenTTL = "2160h"
 	}
 	if c.Auth.RefreshTokenTTL == "" {
-		c.Auth.RefreshTokenTTL = "720h"
+		c.Auth.RefreshTokenTTL = "8760h"
 	}
 	if c.Policy.Profile == "" {
 		c.Policy.Profile = ProfileFull
@@ -260,7 +260,7 @@ func (c *Config) applyDefaults() {
 		}
 	}
 	if c.UI.OverlayMode == "" {
-		c.UI.OverlayMode = "gui"
+		c.UI.OverlayMode = "all"
 	}
 	c.UI.OverlayMode = strings.ToLower(strings.TrimSpace(c.UI.OverlayMode))
 	if c.UI.BorderColor == "" {
