@@ -356,23 +356,51 @@ func registerChatSendVerify(srv *mcp.Server, deps tools.Dependencies) {
 
 		deadline := time.Now().Add(time.Duration(timeout) * time.Millisecond)
 		lastTitle := ""
+		uiaEmptyCount := 0
 		for time.Now().Before(deadline) {
 			time.Sleep(350 * time.Millisecond)
 			lines, title, err := readPageLinesFast(ctx, deps.Platform, in.WindowHandle, "")
-			if err != nil {
-				continue
-			}
-			lastTitle = title
-			for _, l := range lines {
-				if strings.Contains(strings.ToLower(l), verifyLow) {
-					return chatSendVerifyOutput{
-						Status:            "sent_and_verified",
-						Verified:          true,
-						ElapsedMs:         time.Since(start).Milliseconds(),
-						ActiveWindowTitle: title,
-						MatchedLine:       l,
-					}, nil
+			if err == nil {
+				lastTitle = title
+				if len(lines) == 0 {
+					uiaEmptyCount++
 				}
+				for _, l := range lines {
+					if strings.Contains(strings.ToLower(l), verifyLow) {
+						return chatSendVerifyOutput{
+							Status:            "sent_and_verified",
+							Verified:          true,
+							ElapsedMs:         time.Since(start).Milliseconds(),
+							ActiveWindowTitle: title,
+							MatchedLine:       l,
+						}, nil
+					}
+				}
+			} else {
+				uiaEmptyCount++
+			}
+			// Fallback to WinRT OCR when browser UIA tree is minimal (e.g. Opera GX)
+			if uiaEmptyCount >= 2 {
+				if capRes, cerr := deps.Platform.CaptureScreen(ctx, platform.ScreenCaptureOptions{
+					WindowHandle: in.WindowHandle,
+					MaxWidth:     1280,
+					Quality:      75,
+				}); cerr == nil && capRes != nil {
+					if ocrRes, oerr := platform.OCRImageBytes(ctx, capRes.JPEG, capRes.OriginX, capRes.OriginY, capRes.ScaleX, capRes.ScaleY); oerr == nil {
+						for _, ol := range ocrRes.Lines {
+							if strings.Contains(strings.ToLower(ol.Text), verifyLow) {
+								return chatSendVerifyOutput{
+									Status:            "sent_and_verified_ocr",
+									Verified:          true,
+									ElapsedMs:         time.Since(start).Milliseconds(),
+									ActiveWindowTitle: lastTitle,
+									MatchedLine:       ol.Text,
+								}, nil
+							}
+						}
+					}
+				}
+				uiaEmptyCount = 0
 			}
 		}
 

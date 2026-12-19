@@ -1,4 +1,4 @@
-//go:build windows
+﻿//go:build windows
 
 package platform
 
@@ -37,6 +37,7 @@ var (
 	procDeleteObject           = gdi32.NewProc("DeleteObject")
 	procBitBlt                 = gdi32.NewProc("BitBlt")
 	procGetDIBits              = gdi32.NewProc("GetDIBits")
+	procCreateDIBSection       = gdi32.NewProc("CreateDIBSection")
 
 	procGetDpiForMonitor = shcore.NewProc("GetDpiForMonitor")
 )
@@ -270,6 +271,44 @@ func (b *windowsBackend) CaptureScreen(ctx context.Context, opts ScreenCaptureOp
 	}, nil
 }
 
+func createDIB32(memDC uintptr, w, h int) (hBmp uintptr, bits unsafe.Pointer, err error) {
+	var bi bitmapInfo
+	bi.Header.Size = uint32(unsafe.Sizeof(bi.Header))
+	bi.Header.Width = int32(w)
+	bi.Header.Height = -int32(h) // negative = top-down DIB
+	bi.Header.Planes = 1
+	bi.Header.BitCount = 32
+	bi.Header.Compression = biRGB
+
+	hBmp, _, callErr := procCreateDIBSection.Call(
+		memDC,
+		uintptr(unsafe.Pointer(&bi)),
+		dibRGBColors,
+		uintptr(unsafe.Pointer(&bits)),
+		0, 0,
+	)
+	if hBmp == 0 || bits == nil {
+		return 0, nil, fmt.Errorf("CreateDIBSection failed: %w", callErr)
+	}
+	return hBmp, bits, nil
+}
+
+func dibBitsToRGBA(bits unsafe.Pointer, w, h int) *image.RGBA {
+	n := w * h * 4
+	raw := make([]byte, n)
+	copy(raw, unsafe.Slice((*byte)(bits), n))
+	// Convert BGRA -> RGBA in place.
+	for i := 0; i < len(raw); i += 4 {
+		raw[i], raw[i+2] = raw[i+2], raw[i]
+		raw[i+3] = 255
+	}
+	return &image.RGBA{
+		Pix:    raw,
+		Stride: w * 4,
+		Rect:   image.Rect(0, 0, w, h),
+	}
+}
+
 func captureDesktopGDI(x, y, w, h int) (*image.RGBA, error) {
 	if w <= 0 || h <= 0 {
 		return nil, errors.New("capture width and height must be > 0")
@@ -286,9 +325,9 @@ func captureDesktopGDI(x, y, w, h int) (*image.RGBA, error) {
 	}
 	defer procDeleteDC.Call(memDC)
 
-	hBmp, _, err := procCreateCompatibleBitmap.Call(screenDC, uintptr(w), uintptr(h))
-	if hBmp == 0 {
-		return nil, fmt.Errorf("CreateCompatibleBitmap failed: %w", err)
+	hBmp, bits, err := createDIB32(memDC, w, h)
+	if err != nil {
+		return nil, err
 	}
 	defer procDeleteObject.Call(hBmp)
 
@@ -302,8 +341,7 @@ func captureDesktopGDI(x, y, w, h int) (*image.RGBA, error) {
 	); ok == 0 {
 		return nil, fmt.Errorf("BitBlt failed: %w", err)
 	}
-
-	return extractRGBAFromBitmap(memDC, hBmp, w, h)
+	return dibBitsToRGBA(bits, w, h), nil
 }
 
 func captureWindowGDI(hwnd uintptr, w, h int) (*image.RGBA, error) {
@@ -319,9 +357,9 @@ func captureWindowGDI(hwnd uintptr, w, h int) (*image.RGBA, error) {
 	}
 	defer procDeleteDC.Call(memDC)
 
-	hBmp, _, err := procCreateCompatibleBitmap.Call(screenDC, uintptr(w), uintptr(h))
-	if hBmp == 0 {
-		return nil, fmt.Errorf("CreateCompatibleBitmap failed: %w", err)
+	hBmp, bits, err := createDIB32(memDC, w, h)
+	if err != nil {
+		return nil, err
 	}
 	defer procDeleteObject.Call(hBmp)
 
@@ -331,42 +369,8 @@ func captureWindowGDI(hwnd uintptr, w, h int) (*image.RGBA, error) {
 	if ok, _, err := procPrintWindow.Call(hwnd, memDC, pwRenderFull); ok == 0 {
 		return nil, fmt.Errorf("PrintWindow failed: %w", err)
 	}
-	return extractRGBAFromBitmap(memDC, hBmp, w, h)
+	return dibBitsToRGBA(bits, w, h), nil
 }
-
-func extractRGBAFromBitmap(dc, hBmp uintptr, w, h int) (*image.RGBA, error) {
-	var bi bitmapInfo
-	bi.Header.Size = uint32(unsafe.Sizeof(bi.Header))
-	bi.Header.Width = int32(w)
-	bi.Header.Height = -int32(h) // negative = top-down DIB
-	bi.Header.Planes = 1
-	bi.Header.BitCount = 32
-	bi.Header.Compression = biRGB
-
-	raw := make([]byte, w*h*4)
-	lines, _, err := procGetDIBits.Call(
-		dc, hBmp, 0, uintptr(h),
-		uintptr(unsafe.Pointer(&raw[0])),
-		uintptr(unsafe.Pointer(&bi)),
-		dibRGBColors,
-	)
-	if lines == 0 {
-		return nil, fmt.Errorf("GetDIBits failed: %w", err)
-	}
-
-	// Convert BGRA -> RGBA in place.
-	for i := 0; i < len(raw); i += 4 {
-		raw[i], raw[i+2] = raw[i+2], raw[i]
-		raw[i+3] = 255
-	}
-
-	return &image.RGBA{
-		Pix:    raw,
-		Stride: w * 4,
-		Rect:   image.Rect(0, 0, w, h),
-	}, nil
-}
-
 func resizeBilinear(src *image.RGBA, dstW, dstH int) *image.RGBA {
 	srcB := src.Bounds()
 	srcW, srcH := srcB.Dx(), srcB.Dy()

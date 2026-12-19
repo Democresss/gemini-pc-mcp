@@ -1,4 +1,4 @@
-package system
+﻿package system
 
 import (
 	"context"
@@ -16,6 +16,7 @@ func Register(srv *mcp.Server, deps tools.Dependencies) {
 	registerClipboardGet(srv, deps)
 	registerClipboardSet(srv, deps)
 	registerNotify(srv, deps)
+	registerSoundPlay(srv, deps)
 	registerMediaControl(srv, deps)
 	registerSystemPower(srv, deps)
 	registerResources(srv, deps)
@@ -127,6 +128,37 @@ func registerNotify(srv *mcp.Server, deps tools.Dependencies) {
 			return notifyOutput{}, err
 		}
 		return notifyOutput{Status: "sent"}, nil
+	})
+}
+
+type soundPlayInput struct {
+	Sound string `json:"sound,omitempty" jsonschema:"Sound effect to play: water_drop (default, crisp water droplet), double_drop, or soft_chime"`
+}
+
+type soundPlayOutput struct {
+	Sound  string `json:"sound"`
+	Status string `json:"status"`
+}
+
+func registerSoundPlay(srv *mcp.Server, deps tools.Dependencies) {
+	tools.Register(srv, deps, &mcp.Tool{
+		Name:        "sound_play",
+		Title:       "Play Completion Sound Effect",
+		Description: "Play a crisp synthesized sound effect on the host PC (default: water_drop, also supports double_drop and soft_chime) asynchronously via Windows audio.",
+		Annotations: &mcp.ToolAnnotations{
+			Title:         "Play Completion Sound Effect",
+			ReadOnlyHint:  true,
+			OpenWorldHint: tools.BoolPtr(false),
+		},
+	}, func(_ context.Context, in soundPlayInput) (soundPlayOutput, error) {
+		name := in.Sound
+		if name == "" {
+			name = "water_drop"
+		}
+		if err := platform.PlaySoundEffect(name); err != nil {
+			return soundPlayOutput{}, err
+		}
+		return soundPlayOutput{Sound: name, Status: "played"}, nil
 	})
 }
 

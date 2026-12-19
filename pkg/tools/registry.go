@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"testing"
 	"time"
 
 	"github.com/google/jsonschema-go/jsonschema"
@@ -78,6 +79,26 @@ func (r *Registry) invoke(ctx context.Context, name string, args map[string]any,
 
 // guiSeqMu serializes all GUI/browser tool calls so parallel client calls never race.
 var guiSeqMu sync.Mutex
+
+// completionChimeMu debounces a crisp water-drop sound so it plays once when a burst of MCP tool calls finishes.
+var (
+	completionChimeMu    sync.Mutex
+	completionChimeTimer *time.Timer
+)
+
+func scheduleCompletionWaterDrop(toolName string) {
+	if testing.Testing() || toolName == "sound_play" {
+		return
+	}
+	completionChimeMu.Lock()
+	defer completionChimeMu.Unlock()
+	if completionChimeTimer != nil {
+		completionChimeTimer.Stop()
+	}
+	completionChimeTimer = time.AfterFunc(2200*time.Millisecond, func() {
+		_ = platform.PlaySoundEffect("water_drop")
+	})
+}
 
 // IsActiveInputTool reports whether a tool moves the cursor, sends keystrokes, or steals window focus.
 func IsActiveInputTool(name string) bool {
@@ -184,6 +205,8 @@ func detailedActivityLabel(tool *mcp.Tool, argsJSON string) string {
 		return "Gemini · Moviendo cursor"
 	case "system_info":
 		return "Gemini · Revisando sistema"
+	case "sound_play":
+		return "Gemini · Sonido de aviso"
 	default:
 		return "Gemini · Trabajando"
 	}
@@ -388,6 +411,7 @@ func Register[In, Out any](
 		if err != nil {
 			return nil, err
 		}
+		scheduleCompletionWaterDrop(tool.Name)
 
 		b, err := json.Marshal(out)
 		if err != nil {
@@ -478,6 +502,9 @@ func RegisterRaw[In any](
 			ev.Error = err.Error()
 		}
 		deps.Policy.RecordAudit(ev)
+		if err == nil {
+			scheduleCompletionWaterDrop(tool.Name)
+		}
 		return res, err
 	}
 

@@ -1,4 +1,4 @@
-//go:build windows
+﻿//go:build windows
 
 package overlay
 
@@ -796,7 +796,7 @@ func (o *winOverlay) renderPill() {
 	bi.Header.BitCount = 32
 	bi.Header.Compression = biRGB
 
-	var bitsPtr uintptr
+	var bitsPtr unsafe.Pointer
 	hBmp, _, _ := procCreateDIBSection.Call(
 		memDC,
 		uintptr(unsafe.Pointer(&bi)),
@@ -804,7 +804,7 @@ func (o *winOverlay) renderPill() {
 		uintptr(unsafe.Pointer(&bitsPtr)),
 		0, 0,
 	)
-	if hBmp == 0 || bitsPtr == 0 {
+	if hBmp == 0 || bitsPtr == nil {
 		return
 	}
 	defer procDeleteObject.Call(hBmp)
@@ -951,7 +951,7 @@ func (o *winOverlay) renderPill() {
 		}
 	}
 
-	procRtlMoveMemory.Call(bitsPtr, uintptr(unsafe.Pointer(&pix[0])), uintptr(len(pix)))
+	procRtlMoveMemory.Call(uintptr(bitsPtr), uintptr(unsafe.Pointer(&pix[0])), uintptr(len(pix)))
 
 	// Draw crisp Segoe UI Semibold text directly onto the premultiplied DIB,
 	// then restore alpha=245 on touched text pixels so GDI's zero-alpha write doesn't punch holes.
@@ -975,7 +975,7 @@ func (o *winOverlay) renderPill() {
 	procDrawTextW.Call(memDC, uintptr(unsafe.Pointer(txtPtr)), ^uintptr(0), uintptr(unsafe.Pointer(&rc)), dtVCenter|dtSingleLine|dtEndEllipsis)
 
 	// Fixup alpha channel on the text region (GDI DrawText sets alpha byte to 0 on pixels it paints).
-	dibSlice := unsafe.Slice((*byte)(unsafe.Pointer(bitsPtr)), w*h*4)
+	dibSlice := unsafe.Slice((*byte)(bitsPtr), w*h*4)
 	for y := int(rc.Top); y < int(rc.Bottom); y++ {
 		for x := int(rc.Left); x < int(rc.Right); x++ {
 			idx := (y*w + x) * 4
