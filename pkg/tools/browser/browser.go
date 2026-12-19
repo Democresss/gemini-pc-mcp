@@ -164,6 +164,34 @@ func registerBrowserSwitchTab(srv *mcp.Server, deps tools.Dependencies) {
 			return browserSwitchTabOutput{}, err
 		}
 
+		// Fallback for compressed/truncated tab titles in Opera/Chrome (e.g. "TikTok" -> "TikT", "Alibaba" -> "Alib")
+		if len(tabs) == 0 && len([]rune(q)) >= 5 {
+			shortQ := string([]rune(q)[:4])
+			if shortTabs, serr := collectBrowserTabs(ctx, deps.Platform, in.Browser, shortQ); serr == nil && len(shortTabs) > 0 {
+				tabs = shortTabs
+			}
+		}
+
+		// Check if an open browser window already has this tab active in its title before opening a duplicate
+		if len(tabs) == 0 && q != "" {
+			if wins, werr := deps.Platform.ListWindows(ctx, ""); werr == nil {
+				qLow := strings.ToLower(q)
+				for _, w := range wins {
+					if strings.Contains(strings.ToLower(w.Title), qLow) && isBrowserProcess(w.Process) {
+						_, _ = deps.Platform.ManageWindow(ctx, platform.WindowManageRequest{Action: "focus", Handle: w.Handle})
+						return browserSwitchTabOutput{
+							Status:       "ok",
+							Action:       "focused_active_tab",
+							WindowHandle: w.Handle,
+							Browser:      w.Process,
+							TabTitle:     w.Title,
+							ActiveTitle:  w.Title,
+						}, nil
+					}
+				}
+			}
+		}
+
 		if len(tabs) > 0 {
 			best := tabs[0]
 			qLow := strings.ToLower(q)
@@ -357,10 +385,28 @@ func registerPageRead(srv *mcp.Server, deps tools.Dependencies) {
 			}
 		}
 
-		// Automatic Windows Native OCR fallback when UIA returns empty (e.g. Alibaba iframes, canvas apps, PDFs).
-		if len(lines) == 0 {
+		// Automatic Windows Native OCR fallback when UIA returns empty or minimal chrome (e.g. Opera GX, Alibaba iframes, canvas apps, PDFs).
+		if len(lines) <= 2 {
 			ocrLines, ocrCtrls, ocrErr := ocrWindowFallback(ctx, deps.Platform, in.WindowHandle, in.Query, maxChars, maxControls)
+			if ocrErr != nil || len(ocrLines) == 0 {
+				// Brief settle retry during fast tab/page transitions
+				time.Sleep(250 * time.Millisecond)
+				ocrLines, ocrCtrls, ocrErr = ocrWindowFallback(ctx, deps.Platform, in.WindowHandle, in.Query, maxChars, maxControls)
+			}
 			if ocrErr == nil && len(ocrLines) > 0 {
+				if in.DiffOnly {
+					added, removed, baseline := computePageDiff(in.WindowHandle, title, ocrLines)
+					return pageReadOutput{
+						WindowTitle:  title,
+						Source:       "ocr",
+						DiffMode:     true,
+						Baseline:     baseline,
+						HasChanges:   len(added) > 0 || len(removed) > 0,
+						AddedLines:   added,
+						RemovedLines: removed,
+					}, nil
+				}
+				_, _, _ = computePageDiff(in.WindowHandle, title, ocrLines)
 				return pageReadOutput{
 					WindowTitle: title,
 					Source:      "ocr",

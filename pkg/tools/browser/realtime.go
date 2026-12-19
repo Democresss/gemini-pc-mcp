@@ -356,14 +356,14 @@ func registerChatSendVerify(srv *mcp.Server, deps tools.Dependencies) {
 
 		deadline := time.Now().Add(time.Duration(timeout) * time.Millisecond)
 		lastTitle := ""
-		uiaEmptyCount := 0
+		uiaMinimalCount := 0
 		for time.Now().Before(deadline) {
 			time.Sleep(350 * time.Millisecond)
 			lines, title, err := readPageLinesFast(ctx, deps.Platform, in.WindowHandle, "")
 			if err == nil {
 				lastTitle = title
-				if len(lines) == 0 {
-					uiaEmptyCount++
+				if len(lines) <= 2 {
+					uiaMinimalCount++
 				}
 				for _, l := range lines {
 					if strings.Contains(strings.ToLower(l), verifyLow) {
@@ -377,18 +377,19 @@ func registerChatSendVerify(srv *mcp.Server, deps tools.Dependencies) {
 					}
 				}
 			} else {
-				uiaEmptyCount++
+				uiaMinimalCount++
 			}
-			// Fallback to WinRT OCR when browser UIA tree is minimal (e.g. Opera GX)
-			if uiaEmptyCount >= 2 {
+			// Fallback to WinRT OCR with fuzzy token matching when browser UIA tree is minimal (e.g. Opera GX)
+			if uiaMinimalCount >= 1 {
 				if capRes, cerr := deps.Platform.CaptureScreen(ctx, platform.ScreenCaptureOptions{
 					WindowHandle: in.WindowHandle,
 					MaxWidth:     1280,
-					Quality:      75,
+					Quality:      80,
 				}); cerr == nil && capRes != nil {
 					if ocrRes, oerr := platform.OCRImageBytes(ctx, capRes.JPEG, capRes.OriginX, capRes.OriginY, capRes.ScaleX, capRes.ScaleY); oerr == nil {
+						var allText strings.Builder
 						for _, ol := range ocrRes.Lines {
-							if strings.Contains(strings.ToLower(ol.Text), verifyLow) {
+							if ocrFuzzyMatch(ol.Text, verifyLow) {
 								return chatSendVerifyOutput{
 									Status:            "sent_and_verified_ocr",
 									Verified:          true,
@@ -397,10 +398,21 @@ func registerChatSendVerify(srv *mcp.Server, deps tools.Dependencies) {
 									MatchedLine:       ol.Text,
 								}, nil
 							}
+							allText.WriteString(" ")
+							allText.WriteString(ol.Text)
+						}
+						if ocrFuzzyMatch(allText.String(), verifyLow) {
+							return chatSendVerifyOutput{
+								Status:            "sent_and_verified_ocr",
+								Verified:          true,
+								ElapsedMs:         time.Since(start).Milliseconds(),
+								ActiveWindowTitle: lastTitle,
+								MatchedLine:       verifySub,
+							}, nil
 						}
 					}
 				}
-				uiaEmptyCount = 0
+				uiaMinimalCount = 0
 			}
 		}
 
@@ -522,4 +534,83 @@ func registerCDPEval(srv *mcp.Server, deps tools.Dependencies) {
 			Result: val,
 		}, nil
 	})
+}
+
+// ocrFuzzyMatch tolerates minor 1-2 character WinRT OCR misreads (e.g. "Strictty" vs "Strictly", "2Skg" vs "25kg").
+func ocrFuzzyMatch(haystack, needle string) bool {
+	hLow := strings.ToLower(haystack)
+	nLow := strings.ToLower(strings.TrimSpace(needle))
+	if nLow == "" {
+		return false
+	}
+	if strings.Contains(hLow, nLow) {
+		return true
+	}
+	tokenize := func(s string) []string {
+		return strings.FieldsFunc(s, func(r rune) bool {
+			return !((r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r >= 0xC0)
+		})
+	}
+	nToks := tokenize(nLow)
+	if len(nToks) == 0 {
+		return false
+	}
+	hToks := tokenize(hLow)
+	matched := 0
+	for _, nt := range nToks {
+		if len(nt) <= 2 {
+			matched++
+			continue
+		}
+		if strings.Contains(hLow, nt) {
+			matched++
+			continue
+		}
+		for _, ht := range hToks {
+			if absInt(len(ht)-len(nt)) <= 1 && approxTokenEqual(ht, nt) {
+				matched++
+				break
+			}
+		}
+	}
+	return matched*100 >= len(nToks)*60
+}
+
+func absInt(x int) int {
+	if x < 0 {
+		return -x
+	}
+	return x
+}
+
+func approxTokenEqual(a, b string) bool {
+	if a == b {
+		return true
+	}
+	ra, rb := []rune(a), []rune(b)
+	if absInt(len(ra)-len(rb)) > 1 {
+		return false
+	}
+	diffs := 0
+	i, j := 0, 0
+	for i < len(ra) && j < len(rb) {
+		if ra[i] == rb[j] {
+			i++
+			j++
+			continue
+		}
+		diffs++
+		if diffs > 1 {
+			return false
+		}
+		if len(ra) > len(rb) {
+			i++
+		} else if len(rb) > len(ra) {
+			j++
+		} else {
+			i++
+			j++
+		}
+	}
+	return diffs <= 1
 }

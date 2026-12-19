@@ -1,4 +1,4 @@
-package main
+﻿package main
 
 import (
 	"context"
@@ -62,7 +62,7 @@ func main() {
 }
 
 func printUsage() {
-	fmt.Print(`gemini-pc-mcp â€” Full-control Computer-Use MCP Server for the Gemini App & MCP Clients
+	fmt.Print(`gemini-pc-mcp Ã¢â‚¬â€ Full-control Computer-Use MCP Server for the Gemini App & MCP Clients
 
 Usage:
   gemini-pc-mcp <command> [flags]
@@ -77,7 +77,7 @@ Commands:
 Quickstart (Gemini Web / Mobile App):
   gemini-pc-mcp start --tunnel ngrok
 
-Quickstart (Local Stdio â€” Gemini CLI / Claude Desktop / Cursor):
+Quickstart (Local Stdio Ã¢â‚¬â€ Gemini CLI / Claude Desktop / Cursor):
   gemini-pc-mcp start --transport stdio
 `)
 }
@@ -169,7 +169,7 @@ func cmdStart(args []string) error {
 		Transport: mode,
 		PublicURL: cfg.Server.PublicURL,
 		OnActivity: func(toolName, label string) {
-			if toolName == "notify" {
+			if toolName == "notify" || toolName == "sound_play" {
 				// Notifications typically signal the end of a task; drop the border right away.
 				ov.Hide()
 				return
@@ -353,7 +353,7 @@ func cmdDoctor(args []string) error {
 	_ = fs.Parse(args)
 
 	fmt.Printf("gemini-pc-mcp doctor (%s/%s)\n", runtime.GOOS, runtime.GOARCH)
-	fmt.Println("â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€")
+	fmt.Println("Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬")
 
 	plat := platform.New()
 	if err := plat.InitDPI(); err != nil {
