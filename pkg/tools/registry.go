@@ -96,7 +96,7 @@ func scheduleCompletionWaterDrop(toolName string) {
 		completionChimeTimer.Stop()
 	}
 	completionChimeTimer = time.AfterFunc(2200*time.Millisecond, func() {
-		_ = platform.PlaySoundEffect("water_drop")
+		_ = platform.PlaySoundEffect("double_drop")
 	})
 }
 

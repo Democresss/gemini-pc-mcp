@@ -153,7 +153,7 @@ func registerSoundPlay(srv *mcp.Server, deps tools.Dependencies) {
 	}, func(_ context.Context, in soundPlayInput) (soundPlayOutput, error) {
 		name := in.Sound
 		if name == "" {
-			name = "water_drop"
+			name = "double_drop"
 		}
 		if err := platform.PlaySoundEffect(name); err != nil {
 			return soundPlayOutput{}, err
