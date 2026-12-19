@@ -215,54 +215,56 @@ func detailedActivityLabel(tool *mcp.Tool, argsJSON string) string {
 func activityLabel(tool *mcp.Tool) string {
 	switch tool.Name {
 	case "screen_capture":
-		return "Gemini · Viewing screen"
+		return "Viendo pantalla..."
 	case "screen_info":
-		return "Gemini · Checking displays"
+		return "Revisando monitores..."
 	case "mouse_action":
-		return "Gemini · Moving mouse"
+		return "Moviendo mouse..."
 	case "keyboard_action":
-		return "Gemini · Typing / key input"
+		return "Escribiendo..."
 	case "gui_batch":
-		return "Gemini · Running GUI sequence"
+		return "Ejecutando acciones..."
 	case "batch":
-		return "Gemini · Running tool batch"
+		return "Ejecutando lote..."
 	case "batch_read":
-		return "Gemini · Reading data in batch"
+		return "Leyendo datos..."
 	case "ui_inspect":
-		return "Gemini · Inspecting UI"
+		return "Inspeccionando UI..."
 	case "ui_click":
-		return "Gemini · Clicking UI element"
+		return "Haciendo clic..."
 	case "window_list":
-		return "Gemini · Checking windows"
+		return "Revisando ventanas..."
 	case "window_manage":
-		return "Gemini · Managing window"
+		return "Organizando ventana..."
 	case "browser_tabs":
-		return "Gemini - Listing browser tabs"
+		return "Revisando pestañas..."
 	case "browser_switch_tab":
-		return "Gemini - Switching browser tab"
+		return "Cambiando pestaña..."
 	case "page_read":
-		return "Gemini - Reading page (no screenshot)"
+		return "Leyendo página..."
 	case "browser_navigate":
-		return "Gemini - Navigating browser"
+		return "Navegando..."
+	case "chat_send_verify":
+		return "Enviando mensaje..."
 	case "app_launch":
-		return "Gemini · Opening app"
+		return "Abriendo app..."
 	case "shell_exec":
-		return "Gemini · Running command"
+		return "Ejecutando comando..."
 	case "shell_session_start", "shell_session_send", "shell_session_close":
-		return "Gemini · Interactive terminal"
+		return "Terminal activa..."
 	case "fs_read", "fs_write", "fs_edit", "fs_list", "fs_search", "fs_manage":
-		return "Gemini · Working with files"
+		return "Editando archivos..."
 	case "clipboard_get", "clipboard_set":
-		return "Gemini · Using clipboard"
+		return "Usando portapapeles..."
 	case "notify":
-		return "Gemini · Sending notification"
+		return "Notificación..."
 	case "media_control":
-		return "Gemini · Adjusting media"
+		return "Controlando audio..."
 	default:
 		if tool.Title != "" {
-			return "Gemini · " + tool.Title
+			return tool.Title
 		}
-		return "Gemini · " + tool.Name
+		return tool.Name
 	}
 }
 

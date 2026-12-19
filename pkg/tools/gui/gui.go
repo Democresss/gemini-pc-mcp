@@ -369,7 +369,7 @@ func registerGUIBatch(srv *mcp.Server, deps tools.Dependencies, state *captureSt
 				}
 			case "move", "click", "double_click", "right_click", "middle_click", "drag", "scroll":
 				if deps.OnActivity != nil {
-					deps.OnActivity("gui_batch", fmt.Sprintf("Gemini · Step %d/%d (%s)", idx+1, len(in.Actions), kind))
+					deps.OnActivity("gui_batch", guiStepLabel(kind, step.Name, step.Key))
 				}
 				px, py := step.X, step.Y
 				endX, endY := step.EndX, step.EndY
@@ -398,7 +398,7 @@ func registerGUIBatch(srv *mcp.Server, deps tools.Dependencies, state *captureSt
 				}
 			case "ui_click":
 				if deps.OnActivity != nil {
-					deps.OnActivity("gui_batch", fmt.Sprintf("Gemini · Step %d/%d (click %s)", idx+1, len(in.Actions), step.Name))
+					deps.OnActivity("gui_batch", guiStepLabel("ui_click", step.Name, ""))
 				}
 				el, err := findUIElement(ctx, deps.Platform, step.WindowHandle, step.Name, step.ControlType)
 				if err != nil {
@@ -413,7 +413,7 @@ func registerGUIBatch(srv *mcp.Server, deps tools.Dependencies, state *captureSt
 				}
 			case "ui_wait":
 				if deps.OnActivity != nil {
-					deps.OnActivity("gui_batch", fmt.Sprintf("Gemini · Step %d/%d (waiting %s)", idx+1, len(in.Actions), step.Name))
+					deps.OnActivity("gui_batch", guiStepLabel("ui_wait", step.Name, ""))
 				}
 				timeoutMs := step.Ms
 				if timeoutMs <= 0 {
@@ -440,7 +440,7 @@ func registerGUIBatch(srv *mcp.Server, deps tools.Dependencies, state *captureSt
 				}
 			case "focus_window":
 				if deps.OnActivity != nil {
-					deps.OnActivity("gui_batch", fmt.Sprintf("Gemini - Step %d/%d (focus_window)", idx+1, len(in.Actions)))
+					deps.OnActivity("gui_batch", guiStepLabel("focus_window", step.Name, ""))
 				}
 				if _, err := deps.Platform.ManageWindow(ctx, platform.WindowManageRequest{
 					Action:        "focus",
@@ -452,7 +452,7 @@ func registerGUIBatch(srv *mcp.Server, deps tools.Dependencies, state *captureSt
 				time.Sleep(25 * time.Millisecond)
 			case "paste_text":
 				if deps.OnActivity != nil {
-					deps.OnActivity("gui_batch", fmt.Sprintf("Gemini - Step %d/%d (paste_text)", idx+1, len(in.Actions)))
+					deps.OnActivity("gui_batch", guiStepLabel("paste_text", "", ""))
 				}
 				if err := deps.Platform.ClipboardSet(ctx, step.Text); err != nil {
 					return nil, fmt.Errorf("step %d (paste_text clipboard): %w", idx+1, err)
@@ -466,7 +466,7 @@ func registerGUIBatch(srv *mcp.Server, deps tools.Dependencies, state *captureSt
 				}
 			case "type_text", "key_press", "key_combo", "key_down", "key_up":
 				if deps.OnActivity != nil {
-					deps.OnActivity("gui_batch", fmt.Sprintf("Gemini · Step %d/%d (%s)", idx+1, len(in.Actions), kind))
+					deps.OnActivity("gui_batch", guiStepLabel(kind, step.Name, step.Key))
 				}
 				if err := deps.Platform.KeyboardAction(ctx, platform.KeyboardActionRequest{
 					Action: kind,
@@ -694,4 +694,49 @@ func findUIElement(ctx context.Context, plat platform.Platform, hwnd uint64, nam
 		}
 	}
 	return platform.UIElement{}, fmt.Errorf("no UI element found matching %q", name)
+}
+
+
+func guiStepLabel(kind, name, key string) string {
+	switch kind {
+	case "move":
+		return "Moviendo cursor..."
+	case "click":
+		return "Haciendo clic..."
+	case "double_click":
+		return "Doble clic..."
+	case "right_click":
+		return "Clic derecho..."
+	case "middle_click":
+		return "Clic central..."
+	case "drag":
+		return "Arrastrando..."
+	case "scroll":
+		return "Haciendo scroll..."
+	case "ui_click":
+		if strings.TrimSpace(name) != "" {
+			return "Clic en " + strings.TrimSpace(name)
+		}
+		return "Haciendo clic..."
+	case "ui_wait":
+		if strings.TrimSpace(name) != "" {
+			return "Esperando " + strings.TrimSpace(name)
+		}
+		return "Esperando..."
+	case "focus_window":
+		return "Enfocando ventana..."
+	case "paste_text":
+		return "Pegando texto..."
+	case "type_text":
+		return "Escribiendo..."
+	case "key_press":
+		if strings.TrimSpace(key) != "" {
+			return "Tecla " + strings.TrimSpace(key)
+		}
+		return "Presionando tecla..."
+	case "key_combo":
+		return "Atajo de teclado..."
+	default:
+		return "Ejecutando " + kind + "..."
+	}
 }

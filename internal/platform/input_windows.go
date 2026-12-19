@@ -183,15 +183,15 @@ func smoothMouseMove(targetX, targetY int) error {
 	}
 	startX, startY := int(cur.X), int(cur.Y)
 	dist := math.Hypot(float64(targetX-startX), float64(targetY-startY))
-	if dist < 8 {
+	if dist < 6 {
 		return sendMouseMove(targetX, targetY)
 	}
-	steps := int(math.Round(dist / 65.0))
-	if steps < 7 {
-		steps = 7
+	steps := int(math.Round(dist / 24.0))
+	if steps < 16 {
+		steps = 16
 	}
-	if steps > 11 {
-		steps = 11
+	if steps > 34 {
+		steps = 34
 	}
 	for i := 1; i <= steps; i++ {
 		t := easeInOutCubic(float64(i) / float64(steps))
@@ -200,7 +200,7 @@ func smoothMouseMove(targetX, targetY int) error {
 		if err := sendMouseMove(ix, iy); err != nil {
 			return err
 		}
-		time.Sleep(5 * time.Millisecond)
+		time.Sleep(8 * time.Millisecond)
 	}
 	return nil
 }

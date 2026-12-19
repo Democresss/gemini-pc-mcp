@@ -1,4 +1,4 @@
-﻿//go:build windows
+//go:build windows
 
 package overlay
 
@@ -45,6 +45,7 @@ var (
 	procSetTimer                   = user32.NewProc("SetTimer")
 	procKillTimer                  = user32.NewProc("KillTimer")
 	procSetWindowPos               = user32.NewProc("SetWindowPos")
+	procGetCursorPos               = user32.NewProc("GetCursorPos")
 
 	procCreateCompatibleDC = gdi32.NewProc("CreateCompatibleDC")
 	procDeleteDC           = gdi32.NewProc("DeleteDC")
@@ -98,7 +99,11 @@ const (
 	wmAppQuit = 0x8003
 
 	timerIdleID  = 1
-	timerPulseID = 2
+	timerPulseID  = 2
+	timerCursorID = 3
+
+	pillWidth  = 296
+	pillHeight = 46
 
 	transparentMode = 1
 	dtCenter        = 0x00000001
@@ -353,9 +358,9 @@ func (o *winOverlay) runLoop() {
 		0, 0, hInst, 0,
 	)
 
-	pillW, pillH := 384, 56
-	pillX := (o.screenW - pillW) / 2
-	pillY := 8
+	pillW, pillH := pillWidth, pillHeight
+	initPt := o.cursorPillPos(pillW, pillH)
+	pillX, pillY := int(initPt.X), int(initPt.Y)
 	titlePill, _ := windows.UTF16PtrFromString("Gemini PC Control Status")
 	o.pillHwnd, _, _ = procCreateWindowExW.Call(
 		exStyle,
@@ -414,10 +419,12 @@ func borderWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 				procShowWindow.Call(ov.borderHwnd, swShowNoAct)
 				procSetWindowPos.Call(ov.borderHwnd, hwndTopmost, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoActivate|swpShowWindow)
 				if ov.pillHwnd != 0 {
+					ov.movePillToCursor()
 					procShowWindow.Call(ov.pillHwnd, swShowNoAct)
 					procSetWindowPos.Call(ov.pillHwnd, hwndTopmost, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoActivate|swpShowWindow)
 				}
 				procSetTimer.Call(hwnd, timerPulseID, 75, 0)
+				procSetTimer.Call(hwnd, timerCursorID, 20, 0)
 			}
 			if ov.pillHwnd != 0 {
 				ov.renderPill()
@@ -438,6 +445,8 @@ func borderWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 			switch wParam {
 			case timerIdleID:
 				ov.hideNow()
+			case timerCursorID:
+				ov.movePillToCursor()
 			case timerPulseID:
 				ov.mu.Lock()
 				vis := ov.visible
@@ -460,6 +469,7 @@ func borderWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		if ov != nil {
 			procKillTimer.Call(hwnd, timerIdleID)
 			procKillTimer.Call(hwnd, timerPulseID)
+			procKillTimer.Call(hwnd, timerCursorID)
 			if ov.pillHwnd != 0 {
 				procDestroyWindow.Call(ov.pillHwnd)
 			}
@@ -504,6 +514,7 @@ func (o *winOverlay) hideNow() {
 	o.mu.Unlock()
 	procKillTimer.Call(o.borderHwnd, timerIdleID)
 	procKillTimer.Call(o.borderHwnd, timerPulseID)
+	procKillTimer.Call(o.borderHwnd, timerCursorID)
 	procShowWindow.Call(o.borderHwnd, swHide)
 	if o.pillHwnd != 0 {
 		procShowWindow.Call(o.pillHwnd, swHide)
@@ -765,11 +776,11 @@ func (o *winOverlay) renderPill() {
 	if o.pillHwnd == 0 {
 		return
 	}
-	const w, h = 384, 56
-	const pad = 8.0
+	const w, h = pillWidth, pillHeight
+	const pad = 6.0
 	const halfW, halfH = float64(w) * 0.5, float64(h) * 0.5
-	const boxHalfW, boxHalfH = (float64(w)-pad*2)*0.5, (float64(h)-pad*2)*0.5 // 184 x 20 -> 368x40 pill
-	const radius = 20.0
+	const boxHalfW, boxHalfH = (float64(w)-pad*2)*0.5, (float64(h)-pad*2)*0.5
+	const radius = 17.0
 
 	o.mu.RLock()
 	txt := o.label
@@ -985,7 +996,7 @@ func (o *winOverlay) renderPill() {
 		}
 	}
 
-	ptDst := winPoint{X: int32((o.screenW - w) / 2), Y: 8}
+	ptDst := o.cursorPillPos(w, h)
 	sz := winSize{CX: w, CY: h}
 	ptSrc := winPoint{X: 0, Y: 0}
 	blend := blendFunction{
@@ -1019,4 +1030,54 @@ func parseHexColor(hexStr string) (uint8, uint8, uint8) {
 		return 66, 133, 244
 	}
 	return uint8((v >> 16) & 0xFF), uint8((v >> 8) & 0xFF), uint8(v & 0xFF)
+}
+
+
+func (o *winOverlay) cursorPillPos(w, h int) winPoint {
+	var cur winPoint
+	if r, _, _ := procGetCursorPos.Call(uintptr(unsafe.Pointer(&cur))); r == 0 {
+		return winPoint{X: int32((o.screenW - w) / 2), Y: 8}
+	}
+	x := int(cur.X) + 20
+	y := int(cur.Y) + 24
+	if x+w > o.screenW-8 {
+		x = int(cur.X) - w - 16
+	}
+	if y+h > o.screenH-8 {
+		y = int(cur.Y) - h - 16
+	}
+	if x < 8 {
+		x = 8
+	}
+	if y < 8 {
+		y = 8
+	}
+	if x+w > o.screenW-8 {
+		x = o.screenW - w - 8
+	}
+	if y+h > o.screenH-8 {
+		y = o.screenH - h - 8
+	}
+	return winPoint{X: int32(x), Y: int32(y)}
+}
+
+func (o *winOverlay) movePillToCursor() {
+	if o.pillHwnd == 0 {
+		return
+	}
+	o.mu.RLock()
+	vis := o.visible
+	o.mu.RUnlock()
+	if !vis {
+		return
+	}
+	pt := o.cursorPillPos(pillWidth, pillHeight)
+	procSetWindowPos.Call(
+		o.pillHwnd,
+		hwndTopmost,
+		uintptr(int32(pt.X)),
+		uintptr(int32(pt.Y)),
+		0, 0,
+		swpNoSize|swpNoActivate,
+	)
 }
