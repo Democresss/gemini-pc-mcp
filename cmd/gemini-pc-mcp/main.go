@@ -1,4 +1,4 @@
-﻿package main
+package main
 
 import (
 	"context"
@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -163,11 +164,19 @@ func cmdStart(args []string) error {
 	defer stop()
 
 	mode := strings.ToLower(strings.TrimSpace(*transport))
+	var livePublicURL atomic.Value
+	livePublicURL.Store(cfg.Server.PublicURL)
 	mcpSrv := server.NewMCPServer(tools.Dependencies{
 		Policy:    pol,
 		Platform:  plat,
 		Transport: mode,
 		PublicURL: cfg.Server.PublicURL,
+		PublicURLFunc: func() string {
+			if v, ok := livePublicURL.Load().(string); ok {
+				return v
+			}
+			return cfg.Server.PublicURL
+		},
 		OnActivity: func(toolName, label string) {
 			if toolName == "notify" || toolName == "sound_play" {
 				// Notifications typically signal the end of a task; drop the border right away.
@@ -242,6 +251,7 @@ func cmdStart(args []string) error {
 		defer activeTunnel.Close()
 		if cfg.Server.PublicURL == "" && t.PublicURL() != "" {
 			authSrv.SetPublicURL(t.PublicURL())
+			livePublicURL.Store(t.PublicURL())
 		}
 	}
 

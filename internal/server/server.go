@@ -14,18 +14,20 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/Waddah0-0/gemini-pc-mcp/internal/auth"
+	"github.com/Waddah0-0/gemini-pc-mcp/internal/media"
 	"github.com/Waddah0-0/gemini-pc-mcp/internal/policy"
 	"github.com/Waddah0-0/gemini-pc-mcp/pkg/tools"
 	"github.com/Waddah0-0/gemini-pc-mcp/pkg/tools/browser"
 	"github.com/Waddah0-0/gemini-pc-mcp/pkg/tools/fs"
 	"github.com/Waddah0-0/gemini-pc-mcp/pkg/tools/gui"
 	"github.com/Waddah0-0/gemini-pc-mcp/pkg/tools/shell"
+	"github.com/Waddah0-0/gemini-pc-mcp/pkg/tools/social"
 	"github.com/Waddah0-0/gemini-pc-mcp/pkg/tools/system"
 	"github.com/Waddah0-0/gemini-pc-mcp/pkg/tools/window"
 )
 
 // Version is overridden at build time via -ldflags.
-var Version = "2.0.0-gemini-realtime"
+var Version = "2.4.0-social-multicdp"
 
 // NewMCPServer constructs the MCP server and registers all tool packs and resources.
 func NewMCPServer(deps tools.Dependencies) *mcp.Server {
@@ -59,6 +61,7 @@ func NewMCPServer(deps tools.Dependencies) *mcp.Server {
 	window.Register(srv, deps)
 	system.Register(srv, deps)
 	browser.Register(srv, deps)
+	social.Register(srv, deps)
 	return srv
 }
 
@@ -90,6 +93,7 @@ func NewHTTPHandler(mcpSrv *mcp.Server, authSrv *auth.Server, pol *policy.Engine
 	mux.Handle("/mcp", allowedHostMiddleware(authSrv, authSrv.RequireBearerMiddleware(mcpHandler)))
 
 	// 3. Health check and icon/favicon routes.
+	mux.Handle("/media/", allowedHostMiddleware(authSrv, media.Default().HTTPHandler()))
 	registerIconRoutes(mux)
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

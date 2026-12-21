@@ -426,51 +426,64 @@ func registerChatSendVerify(srv *mcp.Server, deps tools.Dependencies) {
 }
 
 type cdpTabsInput struct {
-	Port int `json:"port,omitempty" jsonschema:"Chrome/Opera/Edge DevTools debugging port (default 9222)"`
+	Port int `json:"port,omitempty" jsonschema:"Optional specific CDP port (omit or 0 to auto-scan Opera 9222, Edge 9223, and Comet 9224)"`
 }
 
 type cdpTabsOutput struct {
-	Available bool              `json:"available"`
-	Port      int               `json:"port"`
-	Count     int               `json:"count"`
-	Tabs      []platform.CDPTab `json:"tabs,omitempty"`
-	Hint      string            `json:"hint,omitempty"`
+	Available   bool              `json:"available"`
+	Port        int               `json:"port,omitempty"`
+	ActivePorts []int             `json:"active_ports,omitempty"`
+	Count       int               `json:"count"`
+	Tabs        []platform.CDPTab `json:"tabs,omitempty"`
+	Hint        string            `json:"hint,omitempty"`
 }
 
 func registerCDPTabs(srv *mcp.Server, deps tools.Dependencies) {
 	tools.Register(srv, deps, &mcp.Tool{
 		Name:        "browser_cdp_tabs",
 		Title:       "List Background Browser Tabs (CDP)",
-		Description: "List open browser tabs via Chrome/Opera/Edge DevTools Protocol (port 9222) for 100% background automation without stealing focus, mouse, or keyboard while the user works or games.",
+		Description: "List open browser tabs via DevTools Protocol across Opera GX (9222), Edge (9223), and Comet (9224) for 100% background automation without stealing focus, mouse, or keyboard.",
 		Annotations: &mcp.ToolAnnotations{
 			Title:         "List Background Browser Tabs (CDP)",
 			ReadOnlyHint:  true,
 			OpenWorldHint: tools.BoolPtr(false),
 		},
 	}, func(ctx context.Context, in cdpTabsInput) (cdpTabsOutput, error) {
-		port := in.Port
-		if port <= 0 {
-			port = 9222
+		if in.Port > 0 {
+			tabs, err := platform.ListCDPTabs(ctx, in.Port)
+			if err != nil {
+				return cdpTabsOutput{
+					Available: false,
+					Port:      in.Port,
+					Hint:      fmt.Sprintf("CDP not open on port %d. Launch browser with --remote-debugging-port=%d.", in.Port, in.Port),
+				}, nil
+			}
+			return cdpTabsOutput{
+				Available:   true,
+				Port:        in.Port,
+				ActivePorts: []int{in.Port},
+				Count:       len(tabs),
+				Tabs:        tabs,
+			}, nil
 		}
-		tabs, err := platform.ListCDPTabs(ctx, port)
-		if err != nil {
+		tabs, activePorts := platform.ListAllCDPTabs(ctx, platform.DefaultCDPPorts)
+		if len(activePorts) == 0 {
 			return cdpTabsOutput{
 				Available: false,
-				Port:      port,
-				Hint:      fmt.Sprintf("CDP not open on port %d. Launch Opera/Chrome/Edge with --remote-debugging-port=%d to enable 100%% background DOM control without moving the mouse.", port, port),
+				Hint:      "No CDP ports active (checked 9222 Opera, 9223 Edge, 9224 Comet). Restart your browser via its updated shortcut to activate CDP.",
 			}, nil
 		}
 		return cdpTabsOutput{
-			Available: true,
-			Port:      port,
-			Count:     len(tabs),
-			Tabs:      tabs,
+			Available:   true,
+			ActivePorts: activePorts,
+			Count:       len(tabs),
+			Tabs:        tabs,
 		}, nil
 	})
 }
 
 type cdpEvalInput struct {
-	Port         int    `json:"port,omitempty" jsonschema:"CDP port (default 9222)"`
+	Port         int    `json:"port,omitempty" jsonschema:"Optional specific CDP port (omit or 0 to auto-search across Opera 9222, Edge 9223, Comet 9224)"`
 	TabID        string `json:"tab_id,omitempty" jsonschema:"Exact CDP tab ID from browser_cdp_tabs"`
 	URLContains  string `json:"url_contains,omitempty" jsonschema:"Case-insensitive substring of the tab URL or title (alternative to tab_id)"`
 	Expression   string `json:"expression" jsonschema:"JavaScript expression to evaluate in the background tab (supports async IIFE when await_promise=true)"`
@@ -478,17 +491,19 @@ type cdpEvalInput struct {
 }
 
 type cdpEvalOutput struct {
-	TabID  string `json:"tab_id"`
-	Title  string `json:"title"`
-	URL    string `json:"url"`
-	Result any    `json:"result"`
+	TabID   string `json:"tab_id"`
+	Browser string `json:"browser,omitempty"`
+	Port    int    `json:"port,omitempty"`
+	Title   string `json:"title"`
+	URL     string `json:"url"`
+	Result  any    `json:"result"`
 }
 
 func registerCDPEval(srv *mcp.Server, deps tools.Dependencies) {
 	tools.Register(srv, deps, &mcp.Tool{
 		Name:        "browser_cdp_eval",
 		Title:       "Run JS in Background Browser Tab (CDP)",
-		Description: "Execute JavaScript directly inside a background Chrome/Opera/Edge tab via DevTools Protocol (Runtime.evaluate) WITHOUT focusing the window, moving the mouse, or interrupting games/work.",
+		Description: "Execute JavaScript directly inside a background Opera GX / Edge / Comet tab via DevTools Protocol (Runtime.evaluate) WITHOUT focusing the window, moving the mouse, or interrupting work.",
 		Annotations: &mcp.ToolAnnotations{
 			Title:           "Run JS in Background Browser Tab (CDP)",
 			ReadOnlyHint:    false,
@@ -499,13 +514,19 @@ func registerCDPEval(srv *mcp.Server, deps tools.Dependencies) {
 		if strings.TrimSpace(in.Expression) == "" {
 			return cdpEvalOutput{}, errors.New("expression is required")
 		}
-		port := in.Port
-		if port <= 0 {
-			port = 9222
-		}
-		tabs, err := platform.ListCDPTabs(ctx, port)
-		if err != nil {
-			return cdpEvalOutput{}, err
+		var tabs []platform.CDPTab
+		if in.Port > 0 {
+			var err error
+			tabs, err = platform.ListCDPTabs(ctx, in.Port)
+			if err != nil {
+				return cdpEvalOutput{}, err
+			}
+		} else {
+			var activePorts []int
+			tabs, activePorts = platform.ListAllCDPTabs(ctx, platform.DefaultCDPPorts)
+			if len(activePorts) == 0 {
+				return cdpEvalOutput{}, errors.New("no active CDP browser ports found (checked 9222, 9223, 9224)")
+			}
 		}
 		var target *platform.CDPTab
 		q := strings.ToLower(strings.TrimSpace(in.URLContains))
@@ -528,10 +549,12 @@ func registerCDPEval(srv *mcp.Server, deps tools.Dependencies) {
 			return cdpEvalOutput{}, err
 		}
 		return cdpEvalOutput{
-			TabID:  target.ID,
-			Title:  target.Title,
-			URL:    target.URL,
-			Result: val,
+			TabID:   target.ID,
+			Browser: target.Browser,
+			Port:    target.Port,
+			Title:   target.Title,
+			URL:     target.URL,
+			Result:  val,
 		}, nil
 	})
 }

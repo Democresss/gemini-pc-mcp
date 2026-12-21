@@ -18,13 +18,78 @@ import (
 	"time"
 )
 
-// CDPTab represents a single debuggable browser page exposed by Chrome/Opera/Edge DevTools Protocol.
+// DefaultCDPPorts lists the standard local DevTools ports for Opera GX (9222), Edge (9223), and Comet (9224).
+var DefaultCDPPorts = []int{9222, 9223, 9224}
+
+// CDPTab represents a single debuggable browser page exposed by Chrome/Opera/Edge/Comet DevTools Protocol.
 type CDPTab struct {
 	ID                   string `json:"id"`
 	Type                 string `json:"type"`
 	Title                string `json:"title"`
 	URL                  string `json:"url"`
 	WebSocketDebuggerURL string `json:"webSocketDebuggerUrl"`
+	Port                 int    `json:"port,omitempty"`
+	Browser              string `json:"browser,omitempty"`
+}
+
+func detectCDPBrowser(ctx context.Context, client *http.Client, port int) string {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/json/version", port), nil)
+	if err != nil {
+		return ""
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return ""
+	}
+	var ver struct {
+		Browser string `json:"Browser"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&ver); err != nil {
+		return ""
+	}
+	b := strings.ToLower(ver.Browser)
+	switch {
+	case strings.Contains(b, "opr") || strings.Contains(b, "opera"):
+		return "Opera GX"
+	case strings.Contains(b, "edg"):
+		return "Edge"
+	case strings.Contains(b, "comet"):
+		return "Comet"
+	case ver.Browser != "":
+		return ver.Browser
+	default:
+		switch port {
+		case 9222:
+			return "Opera GX"
+		case 9223:
+			return "Edge"
+		case 9224:
+			return "Comet"
+		}
+		return ""
+	}
+}
+
+// ListAllCDPTabs scans multiple DevTools ports (default 9222, 9223, 9224) and returns all open page targets plus active ports.
+func ListAllCDPTabs(ctx context.Context, ports []int) ([]CDPTab, []int) {
+	if len(ports) == 0 {
+		ports = DefaultCDPPorts
+	}
+	var allTabs []CDPTab
+	var activePorts []int
+	for _, p := range ports {
+		tabs, err := ListCDPTabs(ctx, p)
+		if err != nil {
+			continue
+		}
+		activePorts = append(activePorts, p)
+		allTabs = append(allTabs, tabs...)
+	}
+	return allTabs, activePorts
 }
 
 // ListCDPTabs queries the local DevTools HTTP endpoint (default port 9222) for open page targets.
@@ -37,10 +102,10 @@ func ListCDPTabs(ctx context.Context, port int) ([]CDPTab, error) {
 	if err != nil {
 		return nil, err
 	}
-	client := &http.Client{Timeout: 2 * time.Second}
+	client := &http.Client{Timeout: 800 * time.Millisecond}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("CDP not reachable on 127.0.0.1:%d (launch Opera/Chrome/Edge with --remote-debugging-port=%d): %w", port, port, err)
+		return nil, fmt.Errorf("CDP not reachable on 127.0.0.1:%d (launch Opera/Edge/Comet with --remote-debugging-port=%d): %w", port, port, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -50,9 +115,12 @@ func ListCDPTabs(ctx context.Context, port int) ([]CDPTab, error) {
 	if err := json.NewDecoder(resp.Body).Decode(&all); err != nil {
 		return nil, fmt.Errorf("decoding CDP tab list: %w", err)
 	}
+	browserName := detectCDPBrowser(ctx, client, port)
 	var pages []CDPTab
 	for _, t := range all {
 		if t.Type == "page" && t.WebSocketDebuggerURL != "" {
+			t.Port = port
+			t.Browser = browserName
 			pages = append(pages, t)
 		}
 	}

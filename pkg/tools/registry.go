@@ -21,12 +21,13 @@ import (
 
 // Dependencies bundles shared runtime services injected into every tool pack.
 type Dependencies struct {
-	Policy     *policy.Engine
-	Platform   platform.Platform
-	Transport  string // "http" or "stdio"
-	PublicURL  string // optional external HTTPS base URL (used for icon URLs)
-	OnActivity func(toolName, label string)
-	Registry   *Registry // populated by Register, used by the batch tool
+	Policy        *policy.Engine
+	Platform      platform.Platform
+	Transport     string        // "http" or "stdio"
+	PublicURL     string        // optional external HTTPS base URL (used for icon URLs)
+	PublicURLFunc func() string // optional live getter updated when tunnel starts
+	OnActivity    func(toolName, label string)
+	Registry      *Registry // populated by Register, used by the batch tool
 }
 
 // ToolInvoker executes a registered tool with decoded JSON-style arguments.
@@ -180,6 +181,14 @@ func detailedActivityLabel(tool *mcp.Tool, argsJSON string) string {
 		return "Gemini · Enviando y verificando chat"
 	case "browser_cdp_tabs", "browser_cdp_eval":
 		return "Gemini · Segundo plano (CDP)"
+	case "social_latest_videos":
+		return "Gemini · Buscando últimos videos"
+	case "social_accounts":
+		return "Gemini · Revisando cuentas sociales"
+	case "social_stage_media":
+		return "Gemini · Preparando enlace temporal"
+	case "social_publish":
+		return "Gemini · Publicando en redes"
 	case "project_map", "code_outline", "git_summary":
 		return "Gemini · Analizando código local"
 	case "browser_navigate":
