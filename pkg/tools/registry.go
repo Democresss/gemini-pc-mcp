@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"testing"
 	"time"
 
 	"github.com/google/jsonschema-go/jsonschema"
@@ -81,24 +80,8 @@ func (r *Registry) invoke(ctx context.Context, name string, args map[string]any,
 // guiSeqMu serializes all GUI/browser tool calls so parallel client calls never race.
 var guiSeqMu sync.Mutex
 
-// completionChimeMu debounces a crisp water-drop sound so it plays once when a burst of MCP tool calls finishes.
-var (
-	completionChimeMu    sync.Mutex
-	completionChimeTimer *time.Timer
-)
-
-func scheduleCompletionWaterDrop(toolName string) {
-	if testing.Testing() || toolName == "sound_play" {
-		return
-	}
-	completionChimeMu.Lock()
-	defer completionChimeMu.Unlock()
-	if completionChimeTimer != nil {
-		completionChimeTimer.Stop()
-	}
-	completionChimeTimer = time.AfterFunc(2200*time.Millisecond, func() {
-		_ = platform.PlaySoundEffect("double_drop")
-	})
+func scheduleCompletionWaterDrop(_ string) {
+	// Disabled auto-chime between tool calls; sound plays only when explicitly requested via sound_play at task end.
 }
 
 // IsActiveInputTool reports whether a tool moves the cursor, sends keystrokes, or steals window focus.
@@ -144,80 +127,82 @@ func detailedActivityLabel(tool *mcp.Tool, argsJSON string) string {
 	}
 	switch tool.Name {
 	case "shell_exec":
-		return "Gemini · Ejecutando comando"
+		return "Gemini Â· Ejecutando comando"
 	case "shell_session_start", "shell_session_send", "shell_session_close":
-		return "Gemini · Terminal interactiva"
+		return "Gemini Â· Terminal interactiva"
 	case "fs_read":
 		if p := str("path"); p != "" {
-			return "Gemini · Leyendo " + filepath.Base(p)
+			return "Gemini Â· Leyendo " + filepath.Base(p)
 		}
-		return "Gemini · Leyendo archivo"
+		return "Gemini Â· Leyendo archivo"
 	case "fs_write":
 		if p := str("path"); p != "" {
-			return "Gemini · Guardando " + filepath.Base(p)
+			return "Gemini Â· Guardando " + filepath.Base(p)
 		}
-		return "Gemini · Guardando archivo"
+		return "Gemini Â· Guardando archivo"
 	case "fs_edit":
 		if p := str("path"); p != "" {
-			return "Gemini · Editando " + filepath.Base(p)
+			return "Gemini Â· Editando " + filepath.Base(p)
 		}
-		return "Gemini · Editando archivo"
+		return "Gemini Â· Editando archivo"
 	case "fs_list", "fs_search":
-		return "Gemini · Buscando archivos"
+		return "Gemini Â· Buscando archivos"
 	case "fs_manage":
-		return "Gemini · Organizando archivos"
+		return "Gemini Â· Organizando archivos"
 	case "browser_tabs":
-		return "Gemini · Revisando pestañas"
+		return "Gemini Â· Revisando pestaÃ±as"
 	case "browser_switch_tab":
 		if t := str("title_contains"); t != "" {
-			return "Gemini · Pestaña: " + truncLabel(t, 22)
+			return "Gemini Â· PestaÃ±a: " + truncLabel(t, 22)
 		}
-		return "Gemini · Cambiando pestaña"
+		return "Gemini Â· Cambiando pestaÃ±a"
 	case "page_read":
-		return "Gemini · Leyendo página"
+		return "Gemini Â· Leyendo pÃ¡gina"
 	case "ui_watch":
-		return "Gemini · Observando cambios en vivo"
+		return "Gemini Â· Observando cambios en vivo"
 	case "chat_send_verify":
-		return "Gemini · Enviando y verificando chat"
+		return "Gemini Â· Enviando y verificando chat"
 	case "browser_cdp_tabs", "browser_cdp_eval":
-		return "Gemini · Segundo plano (CDP)"
+		return "Gemini Â· Segundo plano (CDP)"
 	case "social_latest_videos":
-		return "Gemini · Buscando últimos videos"
+		return "Gemini Â· Buscando Ãºltimos videos"
 	case "social_accounts":
-		return "Gemini · Revisando cuentas sociales"
+		return "Gemini Â· Revisando cuentas sociales"
 	case "social_stage_media":
-		return "Gemini · Preparando enlace temporal"
+		return "Gemini Â· Preparando enlace temporal"
+	case "social_upsert_account":
+		return "Gemini Â· Guardando cuenta social"
 	case "social_publish":
-		return "Gemini · Publicando en redes"
+		return "Gemini Â· Publicando en redes"
 	case "project_map", "code_outline", "git_summary":
-		return "Gemini · Analizando código local"
+		return "Gemini Â· Analizando cÃ³digo local"
 	case "browser_navigate":
-		return "Gemini · Abriendo página"
+		return "Gemini Â· Abriendo pÃ¡gina"
 	case "ui_click":
-		return "Gemini · Haciendo clic"
+		return "Gemini Â· Haciendo clic"
 	case "gui_batch":
 		if arr, ok := m["actions"].([]any); ok {
-			return fmt.Sprintf("Gemini · Automatizando (%d pasos)", len(arr))
+			return fmt.Sprintf("Gemini Â· Automatizando (%d pasos)", len(arr))
 		}
-		return "Gemini · Automatizando interfaz"
+		return "Gemini Â· Automatizando interfaz"
 	case "window_list", "window_manage":
-		return "Gemini · Gestionando ventanas"
+		return "Gemini Â· Gestionando ventanas"
 	case "app_launch":
-		return "Gemini · Abriendo aplicación"
+		return "Gemini Â· Abriendo aplicaciÃ³n"
 	case "screen_capture":
-		return "Gemini · Viendo pantalla"
+		return "Gemini Â· Viendo pantalla"
 	case "ui_inspect":
-		return "Gemini · Analizando ventana"
+		return "Gemini Â· Analizando ventana"
 	case "keyboard_action":
-		return "Gemini · Escribiendo"
+		return "Gemini Â· Escribiendo"
 	case "mouse_action":
-		return "Gemini · Moviendo cursor"
+		return "Gemini Â· Moviendo cursor"
 	case "system_info":
-		return "Gemini · Revisando sistema"
+		return "Gemini Â· Revisando sistema"
 	case "sound_play":
-		return "Gemini · Sonido de aviso"
+		return "Gemini Â· Sonido de aviso"
 	default:
-		return "Gemini · Trabajando"
+		return "Gemini Â· Trabajando"
 	}
 }
 
@@ -246,11 +231,11 @@ func activityLabel(tool *mcp.Tool) string {
 	case "window_manage":
 		return "Organizando ventana..."
 	case "browser_tabs":
-		return "Revisando pestañas..."
+		return "Revisando pestaÃ±as..."
 	case "browser_switch_tab":
-		return "Cambiando pestaña..."
+		return "Cambiando pestaÃ±a..."
 	case "page_read":
-		return "Leyendo página..."
+		return "Leyendo pÃ¡gina..."
 	case "browser_navigate":
 		return "Navegando..."
 	case "chat_send_verify":
@@ -266,7 +251,7 @@ func activityLabel(tool *mcp.Tool) string {
 	case "clipboard_get", "clipboard_set":
 		return "Usando portapapeles..."
 	case "notify":
-		return "Notificación..."
+		return "NotificaciÃ³n..."
 	case "media_control":
 		return "Controlando audio..."
 	default:
@@ -388,7 +373,7 @@ func Register[In, Out any](
 			defer guiSeqMu.Unlock()
 			if IsActiveInputTool(tool.Name) {
 				if waited, stillActive := platform.WaitForUserIdle(ctx, 1200, 3500); waited > 0 {
-					fmt.Printf("[%s] [IDLE-GUARD] Esperó %dms a usuario (activo=%v) antes de %s\n", time.Now().Format("15:04:05"), waited, stillActive, tool.Name)
+					fmt.Printf("[%s] [IDLE-GUARD] EsperÃ³ %dms a usuario (activo=%v) antes de %s\n", time.Now().Format("15:04:05"), waited, stillActive, tool.Name)
 				}
 			}
 		}
@@ -482,7 +467,7 @@ func RegisterRaw[In any](
 			defer guiSeqMu.Unlock()
 			if IsActiveInputTool(tool.Name) {
 				if waited, stillActive := platform.WaitForUserIdle(ctx, 1200, 3500); waited > 0 {
-					fmt.Printf("[%s] [IDLE-GUARD] Esperó %dms a usuario (activo=%v) antes de %s\n", time.Now().Format("15:04:05"), waited, stillActive, tool.Name)
+					fmt.Printf("[%s] [IDLE-GUARD] EsperÃ³ %dms a usuario (activo=%v) antes de %s\n", time.Now().Format("15:04:05"), waited, stillActive, tool.Name)
 				}
 			}
 		}

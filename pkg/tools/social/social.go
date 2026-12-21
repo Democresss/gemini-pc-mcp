@@ -23,14 +23,17 @@ import (
 	"github.com/Waddah0-0/gemini-pc-mcp/pkg/tools"
 )
 
-// AccountConfig stores API credentials for one brand/account in local social_accounts.json.
+// AccountConfig stores API credentials and grouping metadata for one brand/account in local social_accounts.json.
+// Supports unlimited accounts (20+ FB pages, 20+ IG accounts, TikTok handles, YouTube channels, etc.).
 type AccountConfig struct {
-	Label              string `json:"label,omitempty"`
-	InstagramUserID    string `json:"instagram_user_id,omitempty"`
-	FacebookPageID     string `json:"facebook_page_id,omitempty"`
-	MetaAccessToken    string `json:"meta_access_token,omitempty"`
-	YouTubeAccessToken string `json:"youtube_access_token,omitempty"`
-	TikTokAccessToken  string `json:"tiktok_access_token,omitempty"`
+	Label              string   `json:"label,omitempty"`
+	Tags               []string `json:"tags,omitempty"`
+	InstagramUserID    string   `json:"instagram_user_id,omitempty"`
+	FacebookPageID     string   `json:"facebook_page_id,omitempty"`
+	MetaAccessToken    string   `json:"meta_access_token,omitempty"`
+	YouTubeAccessToken string   `json:"youtube_access_token,omitempty"`
+	TikTokAccessToken  string   `json:"tiktok_access_token,omitempty"`
+	TikTokHandle       string   `json:"tiktok_handle,omitempty"`
 }
 
 // AccountsFile is the JSON schema for %LOCALAPPDATA%\gemini-pc-mcp\social_accounts.json.
@@ -69,6 +72,24 @@ func loadAccounts() (AccountsFile, string, error) {
 	return af, p, nil
 }
 
+func saveAccounts(af AccountsFile) (string, error) {
+	p, err := AccountsFilePath()
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		return "", err
+	}
+	raw, err := json.MarshalIndent(af, "", "  ")
+	if err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(p, raw, 0o600); err != nil {
+		return "", err
+	}
+	return p, nil
+}
+
 func resolvePublicURL(deps tools.Dependencies) string {
 	if deps.PublicURLFunc != nil {
 		if u := strings.TrimRight(strings.TrimSpace(deps.PublicURLFunc()), "/"); u != "" {
@@ -86,10 +107,11 @@ func defaultDownloadsDir() string {
 	return filepath.Join(home, "Downloads")
 }
 
-// Register adds social media publishing and media staging tools to the MCP server.
+// Register adds social media publishing and multi-account management tools to the MCP server.
 func Register(srv *mcp.Server, deps tools.Dependencies) {
 	registerLatestVideos(srv, deps)
 	registerListAccounts(srv, deps)
+	registerUpsertAccount(srv, deps)
 	registerStageMedia(srv, deps)
 	registerPublish(srv, deps)
 }
@@ -186,12 +208,16 @@ func registerLatestVideos(srv *mcp.Server, deps tools.Dependencies) {
 	})
 }
 
-type listAccountsInput struct{}
+type listAccountsInput struct {
+	Tag string `json:"tag,omitempty" jsonschema:"Optional tag filter to list only accounts in a specific group"`
+}
 
 type accountSummary struct {
-	ID        string   `json:"id"`
-	Label     string   `json:"label,omitempty"`
-	Platforms []string `json:"platforms"`
+	ID           string   `json:"id"`
+	Label        string   `json:"label,omitempty"`
+	Tags         []string `json:"tags,omitempty"`
+	TikTokHandle string   `json:"tiktok_handle,omitempty"`
+	Platforms    []string `json:"platforms"`
 }
 
 type listAccountsOutput struct {
@@ -200,23 +226,37 @@ type listAccountsOutput struct {
 	Accounts   []accountSummary `json:"accounts"`
 }
 
+func hasTag(tags []string, wanted string) bool {
+	w := strings.ToLower(strings.TrimSpace(wanted))
+	for _, t := range tags {
+		if strings.ToLower(strings.TrimSpace(t)) == w {
+			return true
+		}
+	}
+	return false
+}
+
 func registerListAccounts(srv *mcp.Server, deps tools.Dependencies) {
 	tools.Register(srv, deps, &mcp.Tool{
 		Name:        "social_accounts",
 		Title:       "List Configured Social Accounts",
-		Description: "List configured brand/social media accounts from local social_accounts.json (tokens are masked and never returned).",
+		Description: "List configured brand/social media accounts (unlimited: 20+ FB/IG/TikTok/YouTube accounts) from local social_accounts.json with optional tag filter. Tokens are masked and never returned.",
 		Annotations: &mcp.ToolAnnotations{
 			Title:         "List Configured Social Accounts",
 			ReadOnlyHint:  true,
 			OpenWorldHint: tools.BoolPtr(false),
 		},
-	}, func(_ context.Context, _ listAccountsInput) (listAccountsOutput, error) {
+	}, func(_ context.Context, in listAccountsInput) (listAccountsOutput, error) {
 		af, cfgPath, err := loadAccounts()
 		if err != nil {
 			return listAccountsOutput{}, err
 		}
+		filterTag := strings.TrimSpace(in.Tag)
 		var list []accountSummary
 		for id, acc := range af.Accounts {
+			if filterTag != "" && !hasTag(acc.Tags, filterTag) {
+				continue
+			}
 			var plats []string
 			if acc.InstagramUserID != "" && acc.MetaAccessToken != "" {
 				plats = append(plats, "instagram")
@@ -227,13 +267,97 @@ func registerListAccounts(srv *mcp.Server, deps tools.Dependencies) {
 			if acc.YouTubeAccessToken != "" {
 				plats = append(plats, "youtube")
 			}
-			if acc.TikTokAccessToken != "" {
+			if acc.TikTokAccessToken != "" || acc.TikTokHandle != "" {
 				plats = append(plats, "tiktok")
 			}
-			list = append(list, accountSummary{ID: id, Label: acc.Label, Platforms: plats})
+			list = append(list, accountSummary{
+				ID:           id,
+				Label:        acc.Label,
+				Tags:         acc.Tags,
+				TikTokHandle: acc.TikTokHandle,
+				Platforms:    plats,
+			})
 		}
 		sort.Slice(list, func(i, j int) bool { return list[i].ID < list[j].ID })
 		return listAccountsOutput{ConfigPath: cfgPath, Count: len(list), Accounts: list}, nil
+	})
+}
+
+type upsertAccountInput struct {
+	ID                 string   `json:"id" jsonschema:"Short unique account key (e.g. 'el_remate_ec', 'tienda_norte')"`
+	Label              string   `json:"label,omitempty" jsonschema:"Human-readable brand/page name"`
+	Tags               []string `json:"tags,omitempty" jsonschema:"Optional group tags (e.g. ['limpieza', 'quito']) for multi-account batch publishing via 'tag:limpieza'"`
+	InstagramUserID    string   `json:"instagram_user_id,omitempty" jsonschema:"Instagram Business/Creator account ID"`
+	FacebookPageID     string   `json:"facebook_page_id,omitempty" jsonschema:"Facebook Page ID"`
+	MetaAccessToken    string   `json:"meta_access_token,omitempty" jsonschema:"Long-lived Meta Graph API Page/User access token"`
+	YouTubeAccessToken string   `json:"youtube_access_token,omitempty" jsonschema:"YouTube Data API OAuth access token"`
+	TikTokAccessToken  string   `json:"tiktok_access_token,omitempty" jsonschema:"Optional TikTok Content Posting API access token"`
+	TikTokHandle       string   `json:"tiktok_handle,omitempty" jsonschema:"TikTok handle (e.g. '@el_remate_ec') for TikTok Studio CDP automation"`
+}
+
+type upsertAccountOutput struct {
+	Status     string `json:"status"`
+	ID         string `json:"id"`
+	ConfigPath string `json:"config_path"`
+	TotalCount int    `json:"total_accounts"`
+}
+
+func registerUpsertAccount(srv *mcp.Server, deps tools.Dependencies) {
+	tools.Register(srv, deps, &mcp.Tool{
+		Name:        "social_upsert_account",
+		Title:       "Add or Update Social Account",
+		Description: "Add or update a brand/page account in local social_accounts.json (supports unlimited FB/IG/TikTok/YouTube accounts and group tags). Non-empty fields overwrite existing values; omitted fields are preserved.",
+		Annotations: &mcp.ToolAnnotations{
+			Title:           "Add or Update Social Account",
+			ReadOnlyHint:    false,
+			DestructiveHint: tools.BoolPtr(false),
+			OpenWorldHint:   tools.BoolPtr(false),
+		},
+	}, func(_ context.Context, in upsertAccountInput) (upsertAccountOutput, error) {
+		id := strings.TrimSpace(in.ID)
+		if id == "" {
+			return upsertAccountOutput{}, errors.New("id is required")
+		}
+		af, _, err := loadAccounts()
+		if err != nil {
+			return upsertAccountOutput{}, err
+		}
+		acc := af.Accounts[id]
+		if in.Label != "" {
+			acc.Label = in.Label
+		}
+		if len(in.Tags) > 0 {
+			acc.Tags = in.Tags
+		}
+		if in.InstagramUserID != "" {
+			acc.InstagramUserID = in.InstagramUserID
+		}
+		if in.FacebookPageID != "" {
+			acc.FacebookPageID = in.FacebookPageID
+		}
+		if in.MetaAccessToken != "" {
+			acc.MetaAccessToken = in.MetaAccessToken
+		}
+		if in.YouTubeAccessToken != "" {
+			acc.YouTubeAccessToken = in.YouTubeAccessToken
+		}
+		if in.TikTokAccessToken != "" {
+			acc.TikTokAccessToken = in.TikTokAccessToken
+		}
+		if in.TikTokHandle != "" {
+			acc.TikTokHandle = in.TikTokHandle
+		}
+		af.Accounts[id] = acc
+		cfgPath, err := saveAccounts(af)
+		if err != nil {
+			return upsertAccountOutput{}, err
+		}
+		return upsertAccountOutput{
+			Status:     "saved",
+			ID:         id,
+			ConfigPath: cfgPath,
+			TotalCount: len(af.Accounts),
+		}, nil
 	})
 }
 
@@ -310,15 +434,17 @@ func registerStageMedia(srv *mcp.Server, deps tools.Dependencies) {
 }
 
 type publishInput struct {
-	Account   string   `json:"account" jsonschema:"Account ID from social_accounts.json (e.g. 'el_remate_ec')"`
+	Account   string   `json:"account,omitempty" jsonschema:"Single account ID from social_accounts.json (or use 'accounts' for multiple accounts / 'tag:<group>')"`
+	Accounts  []string `json:"accounts,omitempty" jsonschema:"List of account IDs or 'tag:<group>' selectors to publish to in one call (e.g. ['el_remate_ec', 'tag:limpieza'])"`
 	VideoPath string   `json:"video_path,omitempty" jsonschema:"Absolute path to local .mp4 file, or 'latest' (default) to pick the newest video in Downloads"`
 	Platforms []string `json:"platforms" jsonschema:"Target platforms: 'instagram', 'facebook', 'youtube'"`
 	Caption   string   `json:"caption" jsonschema:"Post/Reel caption or description (including hashtags)"`
 	Title     string   `json:"title,omitempty" jsonschema:"Video title (used for YouTube Shorts; defaults to first 90 chars of caption)"`
-	DryRun    bool     `json:"dry_run,omitempty" jsonschema:"If true, validate account/file/URL without calling external social APIs"`
+	DryRun    bool     `json:"dry_run,omitempty" jsonschema:"If true, validate accounts/file/URL without calling external social APIs"`
 }
 
 type platformPublishResult struct {
+	Account  string `json:"account"`
 	Platform string `json:"platform"`
 	Status   string `json:"status"`
 	PostID   string `json:"post_id,omitempty"`
@@ -326,38 +452,79 @@ type platformPublishResult struct {
 }
 
 type publishOutput struct {
-	Account   string                  `json:"account"`
+	Accounts  []string                `json:"accounts"`
 	VideoPath string                  `json:"video_path"`
 	StagedURL string                  `json:"staged_url,omitempty"`
 	DryRun    bool                    `json:"dry_run,omitempty"`
 	Results   []platformPublishResult `json:"results"`
 }
 
+func expandTargetAccounts(af AccountsFile, single string, list []string) ([]string, error) {
+	var selectors []string
+	if s := strings.TrimSpace(single); s != "" {
+		selectors = append(selectors, s)
+	}
+	for _, s := range list {
+		if trimmed := strings.TrimSpace(s); trimmed != "" {
+			selectors = append(selectors, trimmed)
+		}
+	}
+	if len(selectors) == 0 {
+		return nil, errors.New("account or accounts is required")
+	}
+
+	seen := map[string]bool{}
+	var resolved []string
+	for _, sel := range selectors {
+		if strings.HasPrefix(strings.ToLower(sel), "tag:") {
+			tag := strings.TrimSpace(sel[4:])
+			matched := 0
+			for id, acc := range af.Accounts {
+				if hasTag(acc.Tags, tag) && !seen[id] {
+					seen[id] = true
+					resolved = append(resolved, id)
+					matched++
+				}
+			}
+			if matched == 0 {
+				return nil, fmt.Errorf("no accounts matched %q", sel)
+			}
+			continue
+		}
+		if _, ok := af.Accounts[sel]; !ok {
+			return nil, fmt.Errorf("account %q not found in social_accounts.json", sel)
+		}
+		if !seen[sel] {
+			seen[sel] = true
+			resolved = append(resolved, sel)
+		}
+	}
+	sort.Strings(resolved)
+	return resolved, nil
+}
+
 func registerPublish(srv *mcp.Server, deps tools.Dependencies) {
 	tools.Register(srv, deps, &mcp.Tool{
 		Name:        "social_publish",
-		Title:       "Publish Video to Social Media",
-		Description: "Publish a local video (or the latest video in Downloads) to Instagram Reels, Facebook Pages, and/or YouTube Shorts using configured accounts in social_accounts.json. Automatically stages videos over Tailscale Funnel HTTPS for Instagram Graph API and revokes the temporary link after publishing.",
+		Title:       "Publish Video to One or Many Social Accounts",
+		Description: "Publish a local video (or the latest video in Downloads) to one or multiple Instagram Reels, Facebook Pages, and/or YouTube Shorts accounts (supports 'accounts: [id1, id2, \"tag:group\"]'). Automatically stages videos over Tailscale Funnel HTTPS for Instagram Graph API and revokes the temporary link after publishing.",
 		Annotations: &mcp.ToolAnnotations{
-			Title:           "Publish Video to Social Media",
+			Title:           "Publish Video to One or Many Social Accounts",
 			ReadOnlyHint:    false,
 			DestructiveHint: tools.BoolPtr(false),
 			OpenWorldHint:   tools.BoolPtr(true),
 		},
 	}, func(ctx context.Context, in publishInput) (publishOutput, error) {
-		if strings.TrimSpace(in.Account) == "" {
-			return publishOutput{}, errors.New("account is required")
-		}
 		if len(in.Platforms) == 0 {
 			return publishOutput{}, errors.New("at least one platform is required")
 		}
-		af, cfgPath, err := loadAccounts()
+		af, _, err := loadAccounts()
 		if err != nil {
 			return publishOutput{}, err
 		}
-		acc, ok := af.Accounts[in.Account]
-		if !ok {
-			return publishOutput{}, fmt.Errorf("account %q not found in %s", in.Account, cfgPath)
+		targetIDs, err := expandTargetAccounts(af, in.Account, in.Accounts)
+		if err != nil {
+			return publishOutput{}, err
 		}
 		vidPath, err := resolveVideoPath(in.VideoPath)
 		if err != nil {
@@ -365,94 +532,100 @@ func registerPublish(srv *mcp.Server, deps tools.Dependencies) {
 		}
 
 		out := publishOutput{
-			Account:   in.Account,
+			Accounts:  targetIDs,
 			VideoPath: vidPath,
 			DryRun:    in.DryRun,
 		}
 
 		needPublicURL := false
 		for _, p := range in.Platforms {
-			if strings.EqualFold(strings.TrimSpace(p), "instagram") {
+			pl := strings.ToLower(strings.TrimSpace(p))
+			if pl == "instagram" || pl == "ig" {
 				needPublicURL = true
 			}
 		}
 
-		var stagedTok string
 		if needPublicURL {
 			pub := resolvePublicURL(deps)
 			if pub == "" {
 				return publishOutput{}, errors.New("Instagram publishing requires an active public HTTPS tunnel (--tunnel tailscale)")
 			}
-			rel, tok, _, err := media.Default().Stage(vidPath, 15*time.Minute, 20)
+			// Allow enough fetches for all target accounts + Meta range probes.
+			maxFetches := len(targetIDs)*15 + 10
+			rel, tok, _, err := media.Default().Stage(vidPath, 30*time.Minute, maxFetches)
 			if err != nil {
 				return publishOutput{}, fmt.Errorf("staging media: %w", err)
 			}
-			stagedTok = tok
 			out.StagedURL = pub + rel
-			defer media.Default().Revoke(stagedTok)
+			defer media.Default().Revoke(tok)
 		}
 
-		if in.DryRun {
-			for _, p := range in.Platforms {
-				out.Results = append(out.Results, platformPublishResult{
-					Platform: strings.ToLower(strings.TrimSpace(p)),
-					Status:   "dry_run_ok",
-				})
+		for _, accID := range targetIDs {
+			acc := af.Accounts[accID]
+			if in.DryRun {
+				for _, p := range in.Platforms {
+					out.Results = append(out.Results, platformPublishResult{
+						Account:  accID,
+						Platform: strings.ToLower(strings.TrimSpace(p)),
+						Status:   "dry_run_ok",
+					})
+				}
+				continue
 			}
-			return out, nil
-		}
 
-		for _, rawP := range in.Platforms {
-			p := strings.ToLower(strings.TrimSpace(rawP))
-			switch p {
-			case "instagram", "ig":
-				id, err := publishInstagramReel(ctx, acc, out.StagedURL, in.Caption)
-				res := platformPublishResult{Platform: "instagram", PostID: id}
-				if err != nil {
-					res.Status = "error"
-					res.Error = err.Error()
-				} else {
-					res.Status = "published"
-				}
-				out.Results = append(out.Results, res)
-			case "facebook", "fb":
-				id, err := publishFacebookVideo(ctx, acc, vidPath, in.Caption)
-				res := platformPublishResult{Platform: "facebook", PostID: id}
-				if err != nil {
-					res.Status = "error"
-					res.Error = err.Error()
-				} else {
-					res.Status = "published"
-				}
-				out.Results = append(out.Results, res)
-			case "youtube", "yt":
-				title := strings.TrimSpace(in.Title)
-				if title == "" {
-					r := []rune(strings.TrimSpace(in.Caption))
-					if len(r) > 90 {
-						title = string(r[:90])
+			for _, rawP := range in.Platforms {
+				p := strings.ToLower(strings.TrimSpace(rawP))
+				switch p {
+				case "instagram", "ig":
+					id, err := publishInstagramReel(ctx, acc, out.StagedURL, in.Caption)
+					res := platformPublishResult{Account: accID, Platform: "instagram", PostID: id}
+					if err != nil {
+						res.Status = "error"
+						res.Error = err.Error()
 					} else {
-						title = string(r)
+						res.Status = "published"
 					}
+					out.Results = append(out.Results, res)
+				case "facebook", "fb":
+					id, err := publishFacebookVideo(ctx, acc, vidPath, in.Caption)
+					res := platformPublishResult{Account: accID, Platform: "facebook", PostID: id}
+					if err != nil {
+						res.Status = "error"
+						res.Error = err.Error()
+					} else {
+						res.Status = "published"
+					}
+					out.Results = append(out.Results, res)
+				case "youtube", "yt":
+					title := strings.TrimSpace(in.Title)
 					if title == "" {
-						title = filepath.Base(vidPath)
+						r := []rune(strings.TrimSpace(in.Caption))
+						if len(r) > 90 {
+							title = string(r[:90])
+						} else {
+							title = string(r)
+						}
+						if title == "" {
+							title = filepath.Base(vidPath)
+						}
 					}
+					id, err := publishYouTubeShort(ctx, acc, vidPath, title, in.Caption)
+					res := platformPublishResult{Account: accID, Platform: "youtube", PostID: id}
+					if err != nil {
+						res.Status = "error"
+						res.Error = err.Error()
+					} else {
+						res.Status = "published"
+					}
+					out.Results = append(out.Results, res)
+				default:
+					out.Results = append(out.Results, platformPublishResult{
+						Account:  accID,
+						Platform: p,
+						Status:   "error",
+						Error:    "unsupported platform (use instagram, facebook, or youtube; for TikTok use browser_cdp_eval on TikTok Studio)",
+					})
 				}
-				id, err := publishYouTubeShort(ctx, acc, vidPath, title, in.Caption)
-				res := platformPublishResult{Platform: "youtube", PostID: id}
-				if err != nil {
-					res.Status = "error"
-					res.Error = err.Error()
-				} else {
-					res.Status = "published"
-				}
-				out.Results = append(out.Results, res)
-			default:
-				out.Results = append(out.Results, platformPublishResult{
-					Platform: p,
-					Status:   "error",
-					Error:    "unsupported platform (use instagram, facebook, or youtube; for TikTok use browser_cdp_eval on TikTok Studio)",
-				})
 			}
 		}
 
@@ -466,7 +639,6 @@ func publishInstagramReel(ctx context.Context, acc AccountConfig, videoURL, capt
 	}
 	client := &http.Client{Timeout: 45 * time.Second}
 
-	// Step 1: Create REELS container.
 	form := url.Values{}
 	form.Set("media_type", "REELS")
 	form.Set("video_url", videoURL)
@@ -495,7 +667,6 @@ func publishInstagramReel(ctx context.Context, acc AccountConfig, videoURL, capt
 		return "", fmt.Errorf("unexpected create response: %s", string(body))
 	}
 
-	// Step 2: Poll container status until FINISHED (max ~3 minutes).
 	statusURL := fmt.Sprintf("https://graph.facebook.com/v21.0/%s?fields=status_code,status&access_token=%s",
 		url.PathEscape(createRes.ID), url.QueryEscape(acc.MetaAccessToken))
 	deadline := time.Now().Add(180 * time.Second)
@@ -525,7 +696,6 @@ func publishInstagramReel(ctx context.Context, acc AccountConfig, videoURL, capt
 		}
 	}
 
-	// Step 3: Publish container.
 	pubForm := url.Values{}
 	pubForm.Set("creation_id", createRes.ID)
 	pubForm.Set("access_token", acc.MetaAccessToken)

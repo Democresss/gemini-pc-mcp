@@ -377,7 +377,7 @@ func TestReadOnlyProfileHidesDisallowedTools(t *testing.T) {
 	for _, tl := range listRes.Tools {
 		seen[tl.Name] = true
 	}
-	for _, hidden := range []string{"batch", "fs_write", "fs_edit", "fs_manage", "shell_exec", "shell_session_start", "mouse_action", "keyboard_action", "gui_batch", "app_launch", "process_kill", "social_publish", "social_stage_media"} {
+	for _, hidden := range []string{"batch", "fs_write", "fs_edit", "fs_manage", "shell_exec", "shell_session_start", "mouse_action", "keyboard_action", "gui_batch", "app_launch", "process_kill", "social_publish", "social_stage_media", "social_upsert_account"} {
 		if seen[hidden] {
 			t.Fatalf("readonly profile should hide %s from tools/list", hidden)
 		}
