@@ -27,7 +27,7 @@ import (
 )
 
 // Version is overridden at build time via -ldflags.
-var Version = "2.4.0-social-multicdp"
+var Version = "2.5.0-social-studio"
 
 // NewMCPServer constructs the MCP server and registers all tool packs and resources.
 func NewMCPServer(deps tools.Dependencies) *mcp.Server {
@@ -166,6 +166,7 @@ func NewHTTPHandler(mcpSrv *mcp.Server, authSrv *auth.Server, pol *policy.Engine
 		_ = json.NewEncoder(w).Encode(map[string]any{"status": "revoked"})
 	})))
 
+	social.RegisterHTTPRoutes(mux, loopbackOnly, authSrv.PublicURL)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/" {
 			http.NotFound(w, r)
@@ -440,6 +441,7 @@ const localDashboardHTML = `<!doctype html>
       <span id="status" class="status">running</span>
     </div>
     <div class="actions">
+      <a href="/social" style="color:var(--fg);font-family:var(--mono);font-size:12px;text-underline-offset:3px">social studio</a>
       <button id="pauseBtn" onclick="togglePause()">pause</button>
       <button class="danger" onclick="revokeAll()">revoke</button>
     </div>

@@ -31,9 +31,11 @@ type AccountConfig struct {
 	InstagramUserID    string   `json:"instagram_user_id,omitempty"`
 	FacebookPageID     string   `json:"facebook_page_id,omitempty"`
 	MetaAccessToken    string   `json:"meta_access_token,omitempty"`
-	YouTubeAccessToken string   `json:"youtube_access_token,omitempty"`
-	TikTokAccessToken  string   `json:"tiktok_access_token,omitempty"`
-	TikTokHandle       string   `json:"tiktok_handle,omitempty"`
+	YouTubeAccessToken  string   `json:"youtube_access_token,omitempty"`
+	YouTubeRefreshToken string   `json:"youtube_refresh_token,omitempty"`
+	TikTokAccessToken   string   `json:"tiktok_access_token,omitempty"`
+	TikTokRefreshToken  string   `json:"tiktok_refresh_token,omitempty"`
+	TikTokHandle        string   `json:"tiktok_handle,omitempty"`
 }
 
 // AccountsFile is the JSON schema for %LOCALAPPDATA%\gemini-pc-mcp\social_accounts.json.
@@ -264,10 +266,10 @@ func registerListAccounts(srv *mcp.Server, deps tools.Dependencies) {
 			if acc.FacebookPageID != "" && acc.MetaAccessToken != "" {
 				plats = append(plats, "facebook")
 			}
-			if acc.YouTubeAccessToken != "" {
+			if acc.YouTubeAccessToken != "" || acc.YouTubeRefreshToken != "" {
 				plats = append(plats, "youtube")
 			}
-			if acc.TikTokAccessToken != "" || acc.TikTokHandle != "" {
+			if acc.TikTokAccessToken != "" || acc.TikTokRefreshToken != "" || acc.TikTokHandle != "" {
 				plats = append(plats, "tiktok")
 			}
 			list = append(list, accountSummary{
@@ -515,122 +517,128 @@ func registerPublish(srv *mcp.Server, deps tools.Dependencies) {
 			OpenWorldHint:   tools.BoolPtr(true),
 		},
 	}, func(ctx context.Context, in publishInput) (publishOutput, error) {
-		if len(in.Platforms) == 0 {
-			return publishOutput{}, errors.New("at least one platform is required")
-		}
-		af, _, err := loadAccounts()
-		if err != nil {
-			return publishOutput{}, err
-		}
-		targetIDs, err := expandTargetAccounts(af, in.Account, in.Accounts)
-		if err != nil {
-			return publishOutput{}, err
-		}
-		vidPath, err := resolveVideoPath(in.VideoPath)
-		if err != nil {
-			return publishOutput{}, err
-		}
-
-		out := publishOutput{
-			Accounts:  targetIDs,
-			VideoPath: vidPath,
-			DryRun:    in.DryRun,
-		}
-
-		needPublicURL := false
-		for _, p := range in.Platforms {
-			pl := strings.ToLower(strings.TrimSpace(p))
-			if pl == "instagram" || pl == "ig" {
-				needPublicURL = true
-			}
-		}
-
-		if needPublicURL {
-			pub := resolvePublicURL(deps)
-			if pub == "" {
-				return publishOutput{}, errors.New("Instagram publishing requires an active public HTTPS tunnel (--tunnel tailscale)")
-			}
-			// Allow enough fetches for all target accounts + Meta range probes.
-			maxFetches := len(targetIDs)*15 + 10
-			rel, tok, _, err := media.Default().Stage(vidPath, 30*time.Minute, maxFetches)
-			if err != nil {
-				return publishOutput{}, fmt.Errorf("staging media: %w", err)
-			}
-			out.StagedURL = pub + rel
-			defer media.Default().Revoke(tok)
-		}
-
-		for _, accID := range targetIDs {
-			acc := af.Accounts[accID]
-			if in.DryRun {
-				for _, p := range in.Platforms {
-					out.Results = append(out.Results, platformPublishResult{
-						Account:  accID,
-						Platform: strings.ToLower(strings.TrimSpace(p)),
-						Status:   "dry_run_ok",
-					})
-				}
-				continue
-			}
-
-			for _, rawP := range in.Platforms {
-				p := strings.ToLower(strings.TrimSpace(rawP))
-				switch p {
-				case "instagram", "ig":
-					id, err := publishInstagramReel(ctx, acc, out.StagedURL, in.Caption)
-					res := platformPublishResult{Account: accID, Platform: "instagram", PostID: id}
-					if err != nil {
-						res.Status = "error"
-						res.Error = err.Error()
-					} else {
-						res.Status = "published"
-					}
-					out.Results = append(out.Results, res)
-				case "facebook", "fb":
-					id, err := publishFacebookVideo(ctx, acc, vidPath, in.Caption)
-					res := platformPublishResult{Account: accID, Platform: "facebook", PostID: id}
-					if err != nil {
-						res.Status = "error"
-						res.Error = err.Error()
-					} else {
-						res.Status = "published"
-					}
-					out.Results = append(out.Results, res)
-				case "youtube", "yt":
-					title := strings.TrimSpace(in.Title)
-					if title == "" {
-						r := []rune(strings.TrimSpace(in.Caption))
-						if len(r) > 90 {
-							title = string(r[:90])
-						} else {
-							title = string(r)
-						}
-						if title == "" {
-							title = filepath.Base(vidPath)
-						}
-					}
-					id, err := publishYouTubeShort(ctx, acc, vidPath, title, in.Caption)
-					res := platformPublishResult{Account: accID, Platform: "youtube", PostID: id}
-					if err != nil {
-						res.Status = "error"
-						res.Error = err.Error()
-					} else {
-						res.Status = "published"
-					}
-					out.Results = append(out.Results, res)
-				default:
-					out.Results = append(out.Results, platformPublishResult{
-						Account:  accID,
-						Platform: p,
-						Status:   "error",
-						Error:    "unsupported platform (use instagram, facebook, or youtube; for TikTok use browser_cdp_eval on TikTok Studio)",
-					})
-				}
-			}
-		}
-
-		return out, nil
+		return PublishBatch(ctx, resolvePublicURL(deps), in)
 	})
+}
+
+// PublishBatch executes a multi-account, multi-platform video publish batch.
+// Used by both the social_publish MCP tool and the local /social web dashboard.
+func PublishBatch(ctx context.Context, publicURL string, in publishInput) (publishOutput, error) {
+	if len(in.Platforms) == 0 {
+		return publishOutput{}, errors.New("at least one platform is required")
+	}
+	af, _, err := loadAccounts()
+	if err != nil {
+		return publishOutput{}, err
+	}
+	targetIDs, err := expandTargetAccounts(af, in.Account, in.Accounts)
+	if err != nil {
+		return publishOutput{}, err
+	}
+	vidPath, err := resolveVideoPath(in.VideoPath)
+	if err != nil {
+		return publishOutput{}, err
+	}
+
+	out := publishOutput{
+		Accounts:  targetIDs,
+		VideoPath: vidPath,
+		DryRun:    in.DryRun,
+	}
+
+	needPublicURL := false
+	for _, p := range in.Platforms {
+		pl := strings.ToLower(strings.TrimSpace(p))
+		if pl == "instagram" || pl == "ig" {
+			needPublicURL = true
+		}
+	}
+
+	if needPublicURL {
+		pub := strings.TrimRight(strings.TrimSpace(publicURL), "/")
+		if pub == "" {
+			return publishOutput{}, errors.New("Instagram publishing requires an active public HTTPS tunnel (--tunnel tailscale or --public-url)")
+		}
+		// Allow enough fetches for all target accounts + Meta range probes.
+		maxFetches := len(targetIDs)*15 + 10
+		rel, tok, _, err := media.Default().Stage(vidPath, 30*time.Minute, maxFetches)
+		if err != nil {
+			return publishOutput{}, fmt.Errorf("staging media: %w", err)
+		}
+		out.StagedURL = pub + rel
+		defer media.Default().Revoke(tok)
+	}
+
+	for _, accID := range targetIDs {
+		acc := af.Accounts[accID]
+		if in.DryRun {
+			for _, p := range in.Platforms {
+				out.Results = append(out.Results, platformPublishResult{
+					Account:  accID,
+					Platform: strings.ToLower(strings.TrimSpace(p)),
+					Status:   "dry_run_ok",
+				})
+			}
+			continue
+		}
+
+		for _, rawP := range in.Platforms {
+			p := strings.ToLower(strings.TrimSpace(rawP))
+			switch p {
+			case "instagram", "ig":
+				id, err := publishInstagramReel(ctx, acc, out.StagedURL, in.Caption)
+				res := platformPublishResult{Account: accID, Platform: "instagram", PostID: id}
+				if err != nil {
+					res.Status = "error"
+					res.Error = err.Error()
+				} else {
+					res.Status = "published"
+				}
+				out.Results = append(out.Results, res)
+			case "facebook", "fb":
+				id, err := publishFacebookVideo(ctx, acc, vidPath, in.Caption)
+				res := platformPublishResult{Account: accID, Platform: "facebook", PostID: id}
+				if err != nil {
+					res.Status = "error"
+					res.Error = err.Error()
+				} else {
+					res.Status = "published"
+				}
+				out.Results = append(out.Results, res)
+			case "youtube", "yt":
+				title := strings.TrimSpace(in.Title)
+				if title == "" {
+					r := []rune(strings.TrimSpace(in.Caption))
+					if len(r) > 90 {
+						title = string(r[:90])
+					} else {
+						title = string(r)
+					}
+					if title == "" {
+						title = filepath.Base(vidPath)
+					}
+				}
+				id, err := publishYouTubeShort(ctx, accID, acc, vidPath, title, in.Caption)
+				res := platformPublishResult{Account: accID, Platform: "youtube", PostID: id}
+				if err != nil {
+					res.Status = "error"
+					res.Error = err.Error()
+				} else {
+					res.Status = "published"
+				}
+				out.Results = append(out.Results, res)
+			default:
+				out.Results = append(out.Results, platformPublishResult{
+					Account:  accID,
+					Platform: p,
+					Status:   "error",
+					Error:    "unsupported platform (use instagram, facebook, or youtube; for TikTok use browser_cdp_eval on TikTok Studio)",
+				})
+			}
+		}
+	}
+
+	return out, nil
 }
 
 func publishInstagramReel(ctx context.Context, acc AccountConfig, videoURL, caption string) (string, error) {
@@ -769,10 +777,19 @@ func publishFacebookVideo(ctx context.Context, acc AccountConfig, filePath, capt
 	return res.ID, nil
 }
 
-func publishYouTubeShort(ctx context.Context, acc AccountConfig, filePath, title, description string) (string, error) {
-	if acc.YouTubeAccessToken == "" {
-		return "", errors.New("youtube_access_token is required in social_accounts.json")
+func publishYouTubeShort(ctx context.Context, accID string, acc AccountConfig, filePath, title, description string) (string, error) {
+	accessToken := acc.YouTubeAccessToken
+	if acc.YouTubeRefreshToken != "" {
+		if refreshed, err := refreshYouTubeAccessToken(ctx, accID, &acc); err == nil && refreshed != "" {
+			accessToken = refreshed
+		} else if accessToken == "" {
+			return "", err
+		}
 	}
+	if accessToken == "" {
+		return "", errors.New("youtube_access_token or youtube_refresh_token is required in social_accounts.json")
+	}
+	acc.YouTubeAccessToken = accessToken
 	vidBytes, err := os.ReadFile(filePath)
 	if err != nil {
 		return "", err
